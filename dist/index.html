@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#07090a" />
+  <meta name="description" content="The Red Hour — a close-quarters martial arts survival game. Wing Chun and Karate. Six waves. One hallway." />
+  <title>THE RED HOUR</title>
+  <link rel="preload" href="./fonts/bebas.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="./fonts/barlow-500.woff2" as="font" type="font/woff2" crossorigin />
+  <script type="module" crossorigin src="./assets/index-EmT8Phui.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-ykRSEPhv.css">
+</head>
+<body>
+  <div id="app">
+    <canvas id="game" aria-label="The Red Hour game"></canvas>
+
+    <!-- screen-space effects -->
+    <div id="fx-screen" aria-hidden="true">
+      <div id="fx-vignette"></div>
+      <div id="fx-speed"></div>
+      <div id="fx-flash"></div>
+      <div id="fx-damage"></div>
+      <div id="fx-grain"></div>
+      <div id="fx-letterbox"><span class="lb-top"></span><span class="lb-bot"></span></div>
+    </div>
+
+    <!-- gameplay HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-left">
+        <div class="id-row">
+          <span class="style-tag" id="hud-style">WING CHUN</span>
+          <span class="name-tag" id="hud-name">LIN WEI</span>
+        </div>
+        <div class="bar hp-bar" id="hp-bar"><i id="hp-fill"></i><b id="hp-chip"></b><span class="bar-ticks"></span></div>
+        <div class="bar-row">
+          <span class="bar-label">FLOW</span>
+          <div class="bar flow-bar" id="flow-bar"><i id="flow-fill"></i></div>
+          <span class="bar-label flow-ready" id="flow-ready">READY</span>
+        </div>
+      </div>
+
+      <div class="hud-center">
+        <div class="wave-block">
+          <span class="wave-kicker">WAVE</span>
+          <span class="wave-number" id="wave-num">01</span>
+          <span class="wave-total">/ 06</span>
+        </div>
+        <div class="hostile-block"><span>HOSTILES</span><b id="hostile-num">04</b></div>
+      </div>
+
+      <div class="hud-right">
+        <div class="score-kicker">SCORE</div>
+        <div class="score-num" id="score">000000</div>
+        <div class="rank-badge" id="rank-badge"><span>RANK</span><b>—</b></div>
+      </div>
+
+      <div id="combo" class="hidden">
+        <div class="combo-line"><b id="combo-num">0</b><span>HIT</span></div>
+        <div class="combo-meta"><i id="combo-meter"></i><em id="combo-tag">FLOW</em></div>
+      </div>
+
+      <div id="execute-prompt" class="hidden">
+        <span class="key">F</span>
+        <span class="prompt-text">EXECUTE</span>
+        <span class="prompt-sub">FINISH THEM</span>
+      </div>
+
+      <div id="wave-banner" class="hidden">
+        <div class="banner-rule"></div>
+        <div class="banner-kicker" id="banner-kicker">WAVE 01</div>
+        <div class="banner-title" id="banner-title">THE CORRIDOR</div>
+        <div class="banner-sub" id="banner-sub">FOUR HOSTILES INBOUND</div>
+        <div class="banner-rule"></div>
+      </div>
+
+      <div id="toast" class="hidden"></div>
+
+      <div id="desktop-hints">
+        <span><b>WASD</b> MOVE</span>
+        <span><b>J</b> STRIKE</span>
+        <span><b>K</b> HEAVY</span>
+        <span><b>L</b> BLOCK</span>
+        <span><b>SPACE</b> DODGE</span>
+        <span><b>Q</b> FLOW</span>
+        <span><b>F</b> EXECUTE</span>
+      </div>
+    </div>
+
+    <!-- touch controls -->
+    <div id="touch-ui" class="hidden">
+      <div id="stick-zone">
+        <div id="stick-base"><div id="stick-knob"></div></div>
+      </div>
+      <div id="action-cluster">
+        <button class="tbtn tbtn-flow" data-act="special"><span>FLOW</span></button>
+        <button class="tbtn tbtn-block" data-act="block"><span>BLOCK</span></button>
+        <button class="tbtn tbtn-heavy" data-act="heavy"><span>HEAVY</span></button>
+        <button class="tbtn tbtn-dodge" data-act="dodge"><span>DODGE</span></button>
+        <button class="tbtn tbtn-light" data-act="light"><span>STRIKE</span></button>
+        <button class="tbtn tbtn-exec" data-act="execute"><span>FINISH</span></button>
+      </div>
+    </div>
+
+    <!-- title / character select -->
+    <section id="menu" class="screen">
+      <div class="menu-shade"></div>
+      <div class="menu-top">
+        <div class="brand"><span class="brand-mark">紅</span><span>OMG ORIGINAL</span></div>
+        <div class="menu-top-right"><span>HEADPHONES RECOMMENDED</span><span class="dot"></span><span>v1.0</span></div>
+      </div>
+
+      <div class="menu-main">
+        <div class="title-block">
+          <p class="eyebrow"><span></span>A CLOSE-QUARTERS COMBAT FILM</p>
+          <h1 class="game-title">THE<br /><em>RED</em><br />HOUR</h1>
+          <p class="cjk">紅 時</p>
+          <p class="tagline">Six waves. One hallway. No way out.</p>
+          <div class="title-meta">
+            <div><b>01</b><span>HALLWAY</span></div>
+            <div><b>02</b><span>DISCIPLINES</span></div>
+            <div><b>10</b><span>MAX HOSTILES</span></div>
+          </div>
+        </div>
+
+        <div class="select-block">
+          <div class="select-head"><span>CHOOSE YOUR FIGHTER</span><span class="count">02</span></div>
+          <div class="fighter-cards">
+            <button class="fighter-card selected" data-char="lin" aria-pressed="true">
+              <span class="card-glow"></span>
+              <span class="card-index">01</span>
+              <span class="card-style">WING CHUN</span>
+              <span class="card-name">LIN WEI</span>
+              <span class="card-line">“Close the distance. Never let them breathe.”</span>
+              <span class="card-stats">
+                <span><i style="--v:86%"></i><em>SPEED</em></span>
+                <span><i style="--v:62%"></i><em>POWER</em></span>
+                <span><i style="--v:38%"></i><em>REACH</em></span>
+              </span>
+              <span class="card-moves">CHAIN PUNCH · PALM · LOW SWEEP</span>
+            </button>
+            <button class="fighter-card kenji" data-char="kenji" aria-pressed="false">
+              <span class="card-glow"></span>
+              <span class="card-index">02</span>
+              <span class="card-style">KARATE</span>
+              <span class="card-name">KENJI SATO</span>
+              <span class="card-line">“One strike is enough. Make it count.”</span>
+              <span class="card-stats">
+                <span><i style="--v:54%"></i><em>SPEED</em></span>
+                <span><i style="--v:92%"></i><em>POWER</em></span>
+                <span><i style="--v:78%"></i><em>REACH</em></span>
+              </span>
+              <span class="card-moves">REVERSE PUNCH · MAWASHI GERI · AXE KICK</span>
+            </button>
+          </div>
+
+          <button id="start-btn">
+            <span class="start-label">ENTER THE HALLWAY</span>
+            <span class="start-arrow">→</span>
+          </button>
+          <p class="menu-note">SURVIVE SIX WAVES · UNARMED &amp; MACHETE · KEYBOARD OR TOUCH</p>
+        </div>
+      </div>
+
+      <div class="menu-bottom">
+        <div class="menu-controls">
+          <span><b>WASD</b> MOVE</span>
+          <span><b>J</b> STRIKE</span>
+          <span><b>K</b> HEAVY</span>
+          <span><b>L</b> BLOCK</span>
+          <span><b>SPACE</b> DODGE</span>
+          <span><b>Q</b> FLOW</span>
+        </div>
+        <div class="menu-credit">INSPIRED BY THE HALLWAY FILMS OF THE 2010s</div>
+      </div>
+    </section>
+
+    <!-- pause -->
+    <section id="pause" class="screen modal hidden">
+      <div class="modal-card">
+        <p class="modal-kicker">INTERMISSION</p>
+        <h2>PAUSED</h2>
+        <div class="modal-actions">
+          <button id="resume-btn" class="solid">RESUME</button>
+          <button id="restart-btn" class="ghost">RESTART RUN</button>
+          <button id="quit-btn" class="ghost">TITLE SCREEN</button>
+        </div>
+        <div class="settings-row">
+          <button id="mute-btn" class="toggle">SOUND: ON</button>
+          <button id="quality-btn" class="toggle">QUALITY: HIGH</button>
+        </div>
+        <div class="pause-controls">
+          <span><b>J</b> STRIKE</span><span><b>K</b> HEAVY</span><span><b>L</b> BLOCK</span><span><b>SPACE</b> DODGE</span><span><b>Q</b> FLOW</span><span><b>F</b> EXECUTE</span><span><b>ESC</b> PAUSE</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- game over -->
+    <section id="gameover" class="screen modal hidden">
+      <div class="modal-card end-card">
+        <p class="modal-kicker red">THE HALLWAY KEEPS ITS DEAD</p>
+        <h2>YOU DIED</h2>
+        <div class="end-stats" id="death-stats"></div>
+        <div class="modal-actions">
+          <button id="retry-btn" class="solid">RISE AGAIN</button>
+          <button id="death-title-btn" class="ghost">TITLE SCREEN</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- victory -->
+    <section id="victory" class="screen modal hidden">
+      <div class="modal-card end-card">
+        <p class="modal-kicker">SIX WAVES CLEARED</p>
+        <h2 class="victory-title">THE HALLWAY<br /><em>IS QUIET</em></h2>
+        <div class="end-stats" id="victory-stats"></div>
+        <div class="rank-plate"><span>FINAL RANK</span><b id="final-rank">S</b></div>
+        <div class="modal-actions">
+          <button id="again-btn" class="solid">RUN IT AGAIN</button>
+          <button id="victory-title-btn" class="ghost">TITLE SCREEN</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="loading">
+      <div class="loader-inner">
+        <span class="loader-mark">紅</span>
+        <span class="loader-text">THE RED HOUR</span>
+        <span class="loader-bar"><i></i></span>
+        <span class="loader-sub">LIGHTING THE CORRIDOR</span>
+      </div>
+    </div>
+
+    <div id="rotate-hint" class="hidden">ROTATE YOUR DEVICE · THE HALLWAY IS WIDE</div>
+    <div id="fatal" class="hidden"></div>
+  </div>
+
+</body>
+</html>
