@@ -1,738 +1,925 @@
-import {
-  THREE, addPart, mergePart, box, cyl, capsule, sphere, loft, tube,
-  makeFloorTexture, makeWallTexture, makeCeilingTexture, makeGlowTexture,
-  makeBloodTexture, makeBloodDecalTexture, makeGraffitiTexture, makeSignTexture,
-  makePosterTexture, makeShadowTexture, clamp, damp, lerp, seeded, rand, TAU, glowSprite,
-} from './lib.js'
-
-export class World {
-  constructor(scene, renderer) {
-    this.scene = scene
-    this.renderer = renderer
-    this.length = 44
-    this.width = 6
-    this.height = 3.25
-    this.halfW = this.width / 2
-    this.shutterZ = 18.7
-    this.playerZ = 0
-    this.time = 0
-    this.onFlicker = null
-    this.flickerCooldown = 0
-    this.shuttersClosed = false
-    this.shutterTarget = 3.16
-    this.menuMode = true
-    this.fixtures = []
-    this.dust = null
-    this.cones = []
-    this.menuLights = []
-
-    this.tex = {
-      floor: makeFloorTexture(),
-      wall: makeWallTexture(),
-      ceiling: makeCeilingTexture(),
-      glow: makeGlowTexture(),
-      shadow: makeShadowTexture(),
-      blood: makeBloodDecalTexture(3),
-      splat: makeBloodTexture(7),
-    }
-    this.tex.floor.anisotropy = 8
-    this.tex.wall.anisotropy = 8
-    this.tex.ceiling.anisotropy = 4
-
-    this._buildShell()
-    this._buildDetails()
-    this._buildCeiling()
-    this._buildDoorsAndDecals()
-    this._buildProps()
-    this._buildShutters()
-    this._buildLights()
-    this._buildDust()
-    this.setMenuMode(true)
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* SHELL                                                               */
-  /* ------------------------------------------------------------------ */
-
-  _buildShell() {
-    const L = this.length, W = this.width, H = this.height
-
-    const floorMat = new THREE.MeshStandardMaterial({
-      map: this.tex.floor, bumpMap: this.tex.floor, bumpScale: 0.018,
-      color: 0x9a9e96, roughness: 0.58, metalness: 0.18, envMapIntensity: 0.55,
-    })
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, L), floorMat)
-    floor.rotation.x = -Math.PI / 2
-    floor.receiveShadow = true
-    this.scene.add(floor)
-    this.floor = floor
-
-    const wallMat = new THREE.MeshStandardMaterial({
-      map: this.tex.wall, bumpMap: this.tex.wall, bumpScale: 0.02,
-      color: 0xa6a79c, roughness: 0.86, metalness: 0.04, envMapIntensity: 0.25,
-    })
-    for (const side of [-1, 1]) {
-      const wall = new THREE.Mesh(new THREE.PlaneGeometry(L, H), wallMat)
-      wall.rotation.y = side * -Math.PI / 2
-      wall.position.set(side * (W / 2 + 0.015), H / 2, 0)
-      this.scene.add(wall)
-    }
-
-    const ceilMat = new THREE.MeshStandardMaterial({
-      map: this.tex.ceiling, color: 0x8f938d, roughness: 0.95, metalness: 0.02, envMapIntensity: 0.15,
-    })
-    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W, L), ceilMat)
-    ceil.rotation.x = Math.PI / 2
-    ceil.position.y = H
-    this.scene.add(ceil)
-
-    // end caps, lost in the fog
-    const endMat = new THREE.MeshStandardMaterial({ color: 0x050708, roughness: 1 })
-    for (const z of [-L / 2, L / 2]) {
-      const p = new THREE.Mesh(new THREE.PlaneGeometry(W + 2, H + 1), endMat)
-      p.position.set(0, H / 2, z)
-      if (z > 0) p.rotation.y = Math.PI
-      this.scene.add(p)
-    }
-
-    // glossy puddles
-    const puddleMat = new THREE.MeshStandardMaterial({
-      color: 0x0a1013, roughness: 0.05, metalness: 0.95, transparent: true, opacity: 0.9,
-      envMapIntensity: 1.8, depthWrite: false,
-    })
-    const puddleSpots = [
-      [-1.1, -2.6, 1.5, 0.7], [1.8, 4.2, 1.1, 0.55], [-2.0, 9.4, 0.9, 0.5],
-      [0.6, -10.8, 1.7, 0.8], [1.3, 13.2, 0.8, 0.4], [-0.4, 1.2, 0.7, 0.35],
-    ]
-    for (const [x, z, sx, sz] of puddleSpots) {
-      const g = new THREE.CircleGeometry(1, 18)
-      const m = new THREE.Mesh(g, puddleMat)
-      m.rotation.x = -Math.PI / 2
-      m.rotation.z = rand(0, TAU)
-      m.position.set(x, 0.008, z)
-      m.scale.set(sx, sz, 1)
-      this.scene.add(m)
-    }
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* WALL / CEILING DETAIL                                               */
-  /* ------------------------------------------------------------------ */
-
-  _buildDetails() {
-    const parts = []
-    const W = this.width, H = this.height, L = this.length
-    const trim = '#262a26'
-    const trimLight = '#3a3d35'
-
-    // baseboards and chair rail
-    for (const side of [-1, 1]) {
-      addPart(parts, box(0.07, 0.19, L), trim, { pos: [side * 2.965, 0.095, 0], shade: 0.9 })
-      addPart(parts, box(0.045, 0.055, L), trimLight, { pos: [side * 2.972, 0.95, 0], shade: 0.85 })
-      addPart(parts, box(0.05, 0.06, L), trimLight, { pos: [side * 2.972, 2.62, 0], shade: 0.8 })
-    }
-
-    // pipes
-    for (const side of [-1, 1]) {
-      addPart(parts, cyl(0.045, 0.045, L, 8), '#3a3a32', {
-        pos: [side * 2.9, 2.86, 0], rot: [Math.PI / 2, 0, 0], shade: 0.8, noise: 0.08,
-      })
-      addPart(parts, cyl(0.022, 0.022, L, 6), '#4a4238', {
-        pos: [side * 2.92, 2.78, 0], rot: [Math.PI / 2, 0, 0], shade: 0.8,
-      })
-      for (let z = -20; z <= 20; z += 4) {
-        addPart(parts, box(0.08, 0.05, 0.09), '#1d1f1c', { pos: [side * 2.94, 2.86, z], shade: 0.8 })
-      }
-    }
-    // vertical pipes
-    for (const [x, z] of [[-2.9, -8.4], [2.9, 7.6], [2.9, -14.2]]) {
-      addPart(parts, cyl(0.05, 0.05, 3.1, 8), '#37362e', { pos: [x, 1.55, z], shade: 0.8 })
-      addPart(parts, cyl(0.06, 0.06, 0.05, 8), '#25251f', { pos: [x, 1.1, z], shade: 0.8 })
-    }
-
-    // ceiling beams
-    for (let z = -21; z <= 21; z += 2.2) {
-      addPart(parts, box(W + 0.1, 0.14, 0.16), '#232521', { pos: [0, H - 0.09, z], shade: 0.85 })
-    }
-    // sprinkler pipe
-    addPart(parts, cyl(0.03, 0.03, L, 6), '#2c2e28', { pos: [0, H - 0.28, 0], rot: [Math.PI / 2, 0, 0], shade: 0.8 })
-
-    // hanging cables
-    for (const [x, z, y] of [[-1.2, 3.0, 2.95], [0.8, -6.0, 2.92], [-2.2, -13.0, 2.9], [1.9, 11.0, 2.94]]) {
-      const pts = [
-        new THREE.Vector3(x, y, z),
-        new THREE.Vector3(x + rand(-0.4, 0.4), y - rand(0.1, 0.3), z + 0.7),
-        new THREE.Vector3(x + rand(-0.5, 0.5), y - rand(0.25, 0.5), z + 1.5),
-      ]
-      addPart(parts, tube(pts, 0.008, 4), '#0c0d0c', { shade: 0.9 })
-    }
-
-    // small wall vents
-    for (const [side, z] of [[-1, 2.2], [1, -5.4], [-1, 12.6]]) {
-      addPart(parts, box(0.02, 0.34, 0.5), '#22251f', { pos: [side * 2.99, 2.2, z], shade: 0.8 })
-      for (let i = 0; i < 4; i++) {
-        addPart(parts, box(0.03, 0.02, 0.46), '#151713', { pos: [side * 2.98, 2.08 + i * 0.075, z], shade: 0.8 })
-      }
-    }
-
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.72, metalness: 0.32, envMapIntensity: 0.5,
-    })
-    const mesh = mergePart(parts, mat)
-    this.scene.add(mesh)
-    this.detailMesh = mesh
-  }
-
-  _buildCeiling() {
-    const H = this.height
-    this.tubeMeshes = []
-    const fixtureZ = [-18, -13.5, -9, -4.5, 0, 4.5, 9, 13.5, 18]
-    const housingParts = []
-
-    for (let i = 0; i < fixtureZ.length; i++) {
-      const z = fixtureZ[i]
-      // housing
-      addPart(housingParts, box(1.35, 0.09, 0.28), '#24262a', { pos: [0, H - 0.055, z], shade: 0.85 })
-      addPart(housingParts, box(1.4, 0.035, 0.32), '#15171a', { pos: [0, H - 0.02, z], shade: 0.8 })
-      // end caps
-      addPart(housingParts, box(0.06, 0.11, 0.3), '#1b1d20', { pos: [-0.69, H - 0.07, z], shade: 0.8 })
-      addPart(housingParts, box(0.06, 0.11, 0.3), '#1b1d20', { pos: [0.69, H - 0.07, z], shade: 0.8 })
-
-      // tubes (own mesh for flicker)
-      const dead = i === 2 || i === 6
-      const warm = i === 5 || i === 8
-      const tubeColor = warm ? 0xffd7a3 : 0xd6ecff
-      const tubeMat = new THREE.MeshStandardMaterial({
-        color: tubeColor, emissive: tubeColor, emissiveIntensity: dead ? 0.03 : 2.6,
-        roughness: 0.35, metalness: 0.0,
-      })
-      const tubes = []
-      addPart(tubes, box(0.62, 0.045, 0.055), '#ffffff', { pos: [-0.34, H - 0.13, z], shade: 1 })
-      addPart(tubes, box(0.62, 0.045, 0.055), '#ffffff', { pos: [0.34, H - 0.13, z], shade: 1 })
-      const tubeMesh = mergePart(tubes, tubeMat)
-      this.scene.add(tubeMesh)
-
-      // glow sprite
-      const glow = glowSprite(this.tex.glow, tubeColor, 2.8, dead ? 0 : 0.32)
-      glow.position.set(0, H - 0.18, z)
-      this.scene.add(glow)
-
-      // volumetric cone
-      const coneMat = new THREE.ShaderMaterial({
-        uniforms: {
-          uColor: { value: new THREE.Color(tubeColor) },
-          uOpacity: { value: dead ? 0.0 : 0.075 },
-        },
-        vertexShader: `
-          varying vec2 vUv;
-          varying vec3 vN;
-          varying vec3 vV;
-          void main() {
-            vUv = uv;
-            vN = normalize(normalMatrix * normal);
-            vec4 mv = modelViewMatrix * vec4(position, 1.0);
-            vV = normalize(-mv.xyz);
-            gl_Position = projectionMatrix * mv;
-          }
-        `,
-        fragmentShader: `
-          uniform vec3 uColor;
-          uniform float uOpacity;
-          varying vec2 vUv;
-          varying vec3 vN;
-          varying vec3 vV;
-          void main() {
-            float edge = 1.0 - abs(dot(normalize(vN), normalize(vV)));
-            float fall = pow(clamp(vUv.y, 0.0, 1.0), 1.6);
-            float a = uOpacity * fall * (0.35 + 0.65 * edge);
-            gl_FragColor = vec4(uColor, a);
-          }
-        `,
-        transparent: true, depthWrite: false, side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
-      })
-      const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 1.65, H - 0.2, 16, 1, true), coneMat)
-      cone.position.set(0, (H - 0.2) / 2 + 0.02, z)
-      this.scene.add(cone)
-      this.cones.push(cone)
-
-      this.fixtures.push({
-        z, dead, warm, tubeMat, glow, cone, baseIntensity: warm ? 10 : 12,
-        phase: i * 2.37 + 0.7, light: null, seed: i,
-      })
-      this.tubeMeshes.push(tubeMesh)
-    }
-
-    const housingMat = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.55, metalness: 0.55, envMapIntensity: 0.6,
-    })
-    const housing = mergePart(housingParts, housingMat)
-    this.scene.add(housing)
-
-    // emergency sconces (warm, steady)
-    const sconceParts = []
-    for (const [side, z] of [[-1, -15.5], [1, -6], [-1, 5], [1, 15.5]]) {
-      addPart(sconceParts, box(0.07, 0.18, 0.34), '#2a2620', { pos: [side * 2.95, 2.22, z], shade: 0.8 })
-      addPart(sconceParts, box(0.03, 0.1, 0.22), '#ff9d57', { pos: [side * 2.9, 2.22, z], shade: 1 })
-    }
-    const sconceMat = new THREE.MeshStandardMaterial({
-      vertexColors: true, emissive: 0xff7a33, emissiveIntensity: 1.1, roughness: 0.5,
-    })
-    const sconce = mergePart(sconceParts, sconceMat)
-    this.scene.add(sconce)
-    this.sconceMat = sconceMat
-
-    for (const [side, z] of [[-1, -15.5], [1, -6], [-1, 5], [1, 15.5]]) {
-      const g = glowSprite(this.tex.glow, 0xff8a3d, 0.85, 0.3)
-      g.position.set(side * 2.88, 2.22, z)
-      this.scene.add(g)
-    }
-
-    // hanging bare bulb near z=8
-    const bulbZ = 8.2
-    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.55, 4), new THREE.MeshBasicMaterial({ color: 0x0a0a0a }))
-    cable.position.set(-1.7, H - 0.35, bulbZ)
-    this.scene.add(cable)
-    const bulbMat = new THREE.MeshStandardMaterial({ color: 0xffcf94, emissive: 0xff9d4d, emissiveIntensity: 3.4 })
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), bulbMat)
-    bulb.position.set(-1.7, H - 0.65, bulbZ)
-    this.scene.add(bulb)
-    const bulbGlow = glowSprite(this.tex.glow, 0xffa55c, 1.5, 0.4)
-    bulbGlow.position.copy(bulb.position)
-    this.scene.add(bulbGlow)
-    this.bulb = { mesh: bulb, mat: bulbMat, glow: bulbGlow, z: bulbZ }
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* DOORS / SIGNS / DECALS                                              */
-  /* ------------------------------------------------------------------ */
-
-  _buildDoorsAndDecals() {
-    const parts = []
-    const rng = seeded(4471)
-    const doorZ = []
-    for (let z = -16.2; z <= 16.3; z += 3.6) doorZ.push(z)
-
-    for (let side of [-1, 1]) {
-      for (let i = 0; i < doorZ.length; i++) {
-        const z = doorZ[i]
-        const x = side * 2.94
-        const w = 0.95, h = 2.08
-        const ajar = (side === 1 && i === 4) || (side === -1 && i === 7)
-        const doorColor = i % 3 === 0 ? '#3b3a2e' : i % 3 === 1 ? '#33372f' : '#3a3028'
-        // frame
-        addPart(parts, box(0.09, h + 0.16, 0.11), '#25261f', { pos: [x - side * 0.02, h / 2 + 0.04, z - w / 2 - 0.07], shade: 0.8 })
-        addPart(parts, box(0.09, h + 0.16, 0.11), '#25261f', { pos: [x - side * 0.02, h / 2 + 0.04, z + w / 2 + 0.07], shade: 0.8 })
-        addPart(parts, box(0.09, 0.11, w + 0.24), '#25261f', { pos: [x - side * 0.02, h + 0.1, z], shade: 0.8 })
-
-        if (ajar) {
-          // dark opening
-          addPart(parts, box(0.02, h, w), '#050606', { pos: [x - side * 0.06, h / 2, z], shade: 1 })
-          addPart(parts, box(0.06, h, w), '#15161a', { pos: [x - side * 0.05, h / 2, z], shade: 0.7 })
-        }
-
-        // door panel
-        const panelPos = [x - side * (ajar ? 0.12 : 0.045), h / 2, z]
-        addPart(parts, box(0.05, h, w), doorColor, { pos: panelPos, rot: [0, ajar ? side * 0.5 : 0, 0], shade: 0.95, noise: 0.06 })
-        // inset panels
-        addPart(parts, box(0.06, 0.55, w - 0.22), shadeHexLocal(doorColor, 0.82), {
-          pos: [x - side * 0.075, h * 0.72, z], rot: [0, ajar ? side * 0.5 : 0, 0], shade: 0.9,
-        })
-        addPart(parts, box(0.06, 0.6, w - 0.22), shadeHexLocal(doorColor, 0.82), {
-          pos: [x - side * 0.075, h * 0.3, z], rot: [0, ajar ? side * 0.5 : 0, 0], shade: 0.9,
-        })
-        // handle
-        addPart(parts, sphere(0.032, 8, 6), '#9a8a5e', { pos: [x - side * 0.1, 1.02, z + w * 0.32], scale: [1, 1, 0.8], shade: 1 })
-        addPart(parts, cyl(0.014, 0.014, 0.08, 6), '#6d6042', { pos: [x - side * 0.07, 1.02, z + w * 0.32], rot: [0, 0, Math.PI / 2], shade: 0.9 })
-        // number plate
-        addPart(parts, box(0.012, 0.085, 0.13), '#8f8a76', { pos: [x - side * 0.08, 1.6, z - w * 0.32], shade: 1 })
-        // scuffs
-        if (rng() > 0.6) {
-          addPart(parts, box(0.065, 0.04, 0.3), '#15150f', { pos: [x - side * 0.08, 0.55, z + (rng() - 0.5) * 0.4], shade: 0.7 })
-        }
-      }
-    }
-
-    // shutter housing + end signage mount
-    for (const z of [-this.shutterZ, this.shutterZ]) {
-      addPart(parts, box(6.1, 0.34, 0.4), '#20221f', { pos: [0, 3.14, z], shade: 0.8 })
-      addPart(parts, box(6.1, 0.12, 0.46), '#141614', { pos: [0, 2.95, z], shade: 0.8 })
-    }
-
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.74, metalness: 0.18, envMapIntensity: 0.4,
-    })
-    const mesh = mergePart(parts, mat)
-    this.scene.add(mesh)
-
-    // EXIT signs
-    const signMat = new THREE.MeshStandardMaterial({
-      map: makeSignTexture('EXIT', '#ff3b2f'), emissive: 0xff2a1a, emissiveIntensity: 1.6,
-      roughness: 0.5, transparent: true,
-    })
-    for (const z of [-18.4, 18.4]) {
-      const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.38), signMat)
-      sign.position.set(0, 2.82, z - Math.sign(z) * 0.12)
-      sign.rotation.y = z > 0 ? Math.PI : 0
-      this.scene.add(sign)
-      const glow = glowSprite(this.tex.glow, 0xff2a1a, 1.8, 0.25)
-      glow.position.set(0, 2.82, z - Math.sign(z) * 0.16)
-      this.scene.add(glow)
-    }
-
-    // graffiti
-    const graff = [
-      { text: 'NO WAY OUT', color: '#aebba6', x: -1, z: -3.2, y: 1.5, w: 3.2, h: 1.1, rot: -0.03 },
-      { text: '出口', color: '#b13a2c', x: 1, z: 6.4, y: 1.7, w: 0.9, h: 1.7, vertical: true, rot: 0.02 },
-      { text: 'RUN', color: '#c3b98d', x: 1, z: -11.6, y: 1.3, w: 2.0, h: 0.9, rot: 0.05 },
-      { text: '死', color: '#8c2a22', x: -1, z: 13.2, y: 1.8, w: 1.1, h: 1.3, rot: -0.04 },
-    ]
-    for (const g of graff) {
-      const tex = makeGraffitiTexture(g.text, g.color, g.vertical)
-      const mat = new THREE.MeshStandardMaterial({
-        map: tex, transparent: true, roughness: 1, metalness: 0, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -2,
-      })
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(g.w, g.h), mat)
-      m.position.set(g.x * 2.975, g.y, g.z)
-      m.rotation.y = g.x > 0 ? -Math.PI / 2 : Math.PI / 2
-      m.rotation.z = g.rot
-      this.scene.add(m)
-    }
-
-    // posters
-    const posterTex = makePosterTexture()
-    const posterMat = new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.95, metalness: 0, side: THREE.DoubleSide })
-    for (const [side, z, y] of [[-1, -8.6, 1.55], [1, 2.0, 1.62], [-1, 16.0, 1.4]]) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.92), posterMat)
-      m.position.set(side * 2.965, y, z)
-      m.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2
-      m.rotation.z = rand(-0.05, 0.05)
-      this.scene.add(m)
-    }
-
-    // blood on the walls
-    const bloodMat = new THREE.MeshStandardMaterial({
-      map: this.tex.splat, transparent: true, depthWrite: false, roughness: 0.85,
-      color: 0x8a1610, polygonOffset: true, polygonOffsetFactor: -2,
-    })
-    for (const [side, z, y, s] of [[1, 5.2, 1.35, 1.4], [-1, -9.4, 1.1, 1.1], [1, 12.2, 1.6, 0.9]]) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(s, s), bloodMat)
-      m.position.set(side * 2.958, y, z)
-      m.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2
-      m.rotation.z = rand(0, TAU)
-      this.scene.add(m)
-    }
-    // blood on the floor
-    const floorBlood = new THREE.MeshStandardMaterial({
-      map: this.tex.blood, transparent: true, depthWrite: false, roughness: 0.55,
-      color: 0x8d1510, polygonOffset: true, polygonOffsetFactor: -2,
-    })
-    for (const [x, z, s] of [[0.4, 7.5, 1.5], [-1.2, -5.6, 1.1], [1.7, -13.8, 0.9], [0.1, 14.6, 1.2]]) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(s, s), floorBlood)
-      m.rotation.x = -Math.PI / 2
-      m.rotation.z = rand(0, TAU)
-      m.position.set(x, 0.012, z)
-      this.scene.add(m)
-    }
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* PROPS                                                               */
-  /* ------------------------------------------------------------------ */
-
-  _buildProps() {
-    const parts = []
-    const rng = seeded(8823)
-
-    // overturned service cart
-    const cartX = 2.15, cartZ = 6.4
-    addPart(parts, box(0.62, 0.05, 1.0), '#5b5a50', { pos: [cartX, 0.78, cartZ], rot: [0, 0.3, 0.35], shade: 0.8 })
-    addPart(parts, box(0.6, 0.04, 0.9), '#4b4b43', { pos: [cartX, 0.5, cartZ], rot: [0, 0.3, 0.35], shade: 0.75 })
-    for (const dz of [-0.42, 0.42]) {
-      addPart(parts, cyl(0.018, 0.018, 0.7, 6), '#35352f', { pos: [cartX + 0.2, 0.5, cartZ + dz], rot: [0.6, 0, 0.3], shade: 0.7 })
-    }
-    for (const [dx, dz] of [[-0.22, -0.34], [-0.22, 0.34], [0.22, -0.34], [0.22, 0.34]]) {
-      addPart(parts, cyl(0.06, 0.06, 0.03, 8), '#191919', { pos: [cartX + dx, 0.32, cartZ + dz], rot: [0, 0, Math.PI / 2], shade: 0.8 })
-    }
-    // spilled trays
-    addPart(parts, box(0.35, 0.015, 0.5), '#6b6a5f', { pos: [1.2, 0.02, 5.7], rot: [0, 0.7, 0.05], shade: 0.9 })
-    addPart(parts, box(0.3, 0.015, 0.44), '#55544c', { pos: [1.55, 0.03, 7.0], rot: [0, -0.4, 0.02], shade: 0.9 })
-
-    // crates
-    for (const [x, z, s, r] of [[-2.15, -11.6, 0.62, 0.2], [-2.35, -10.9, 0.5, -0.3], [-1.7, -11.2, 0.44, 0.6]]) {
-      addPart(parts, box(s, s, s), '#4a3a28', { pos: [x, s / 2, z], rot: [0, r, 0], shade: 0.9, noise: 0.09 })
-      addPart(parts, box(s + 0.02, 0.035, s + 0.02), '#2b2218', { pos: [x, s * 0.85, z], rot: [0, r, 0], shade: 0.8 })
-      addPart(parts, box(s + 0.02, 0.035, s + 0.02), '#2b2218', { pos: [x, s * 0.2, z], rot: [0, r, 0], shade: 0.8 })
-    }
-
-    // broken chair
-    addPart(parts, box(0.44, 0.04, 0.44), '#3a3126', { pos: [2.2, 0.46, 12.0], rot: [0.1, 0.4, 0.05], shade: 0.85 })
-    addPart(parts, box(0.44, 0.5, 0.04), '#3a3126', { pos: [2.25, 0.7, 12.2], rot: [-0.15, 0.4, 0.05], shade: 0.8 })
-    for (const [dx, dz] of [[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]]) {
-      addPart(parts, box(0.035, 0.46, 0.035), '#2a2319', { pos: [2.2 + dx, 0.23, 12.0 + dz], rot: [0.05, 0, 0.04], shade: 0.8 })
-    }
-
-    // fire extinguisher
-    addPart(parts, cyl(0.075, 0.075, 0.42, 10), '#8f1f17', { pos: [2.82, 0.22, -3.4], shade: 0.95 })
-    addPart(parts, cyl(0.05, 0.05, 0.1, 8), '#1c1c1c', { pos: [2.82, 0.47, -3.4], shade: 0.8 })
-    addPart(parts, tube([new THREE.Vector3(2.8, 0.45, -3.4), new THREE.Vector3(2.72, 0.3, -3.36), new THREE.Vector3(2.7, 0.15, -3.3)], 0.012, 4), '#121212', { shade: 0.8 })
-
-    // trash bags
-    for (let i = 0; i < 9; i++) {
-      const side = i % 2 === 0 ? -1 : 1
-      const z = -17 + rng() * 33
-      const x = side * (2.35 + rng() * 0.35)
-      addPart(parts, sphere(0.22 + rng() * 0.12, 9, 7), '#141614', {
-        pos: [x, 0.17 + rng() * 0.06, z], scale: [1.15, 0.85, 1.1], rot: [0, rng() * TAU, 0], shade: 0.8, noise: 0.1,
-      })
-    }
-
-    // bottles and cans
-    for (let i = 0; i < 14; i++) {
-      const x = rand(-2.3, 2.3), z = rand(-16, 16)
-      if (rng() > 0.5) {
-        addPart(parts, cyl(0.032, 0.032, 0.18, 7), '#243026', { pos: [x, 0.09, z], rot: [0, 0, Math.PI / 2], shade: 0.8 })
-      } else {
-        addPart(parts, cyl(0.028, 0.028, 0.12, 7), '#5a5a52', { pos: [x, 0.06, z], rot: [0.2, 0, Math.PI / 2], shade: 0.8 })
-      }
-    }
-
-    // scattered papers
-    for (let i = 0; i < 30; i++) {
-      addPart(parts, box(0.21, 0.002, 0.29), rng() > 0.6 ? '#a9a493' : '#8c887a', {
-        pos: [rand(-2.6, 2.6), 0.006, rand(-18, 18)],
-        rot: [0, rand(0, TAU), 0], shade: 0.9, noise: 0.06,
-      })
-    }
-
-    // debris chunks
-    for (let i = 0; i < 18; i++) {
-      addPart(parts, box(rand(0.03, 0.12), rand(0.02, 0.05), rand(0.03, 0.12)), '#5b584c', {
-        pos: [rand(-2.7, 2.7), 0.02, rand(-18, 18)], rot: [rand(0, 1), rand(0, TAU), rand(0, 1)], shade: 0.8,
-      })
-    }
-
-    // a dropped machete near the far end (environmental storytelling)
-    addPart(parts, box(0.02, 0.02, 0.6), '#6d7272', { pos: [1.9, 0.03, -15.0], rot: [0, 0.7, 0], shade: 1 })
-    addPart(parts, box(0.05, 0.04, 0.14), '#171412', { pos: [1.98, 0.03, -15.28], rot: [0, 0.7, 0], shade: 0.9 })
-
-    const mat = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.78, metalness: 0.2, envMapIntensity: 0.45,
-    })
-    const mesh = mergePart(parts, mat)
-    this.scene.add(mesh)
-    this.propsMesh = mesh
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* SHUTTERS                                                            */
-  /* ------------------------------------------------------------------ */
-
-  _buildShutters() {
-    this.shutters = []
-    for (const z of [-this.shutterZ, this.shutterZ]) {
-      const group = new THREE.Group()
-      group.position.set(0, 3.16, z)
-      const parts = []
-      for (let i = 0; i < 22; i++) {
-        const y = -0.07 - i * 0.145
-        addPart(parts, box(5.9, 0.145, 0.07), i % 2 ? '#333632' : '#2c2f2b', { pos: [0, y, 0], shade: 0.85 })
-        addPart(parts, box(5.9, 0.018, 0.085), '#191b19', { pos: [0, y + 0.068, 0], shade: 0.8 })
-      }
-      addPart(parts, box(5.9, 0.2, 0.1), '#1e201d', { pos: [0, -3.22, 0], shade: 0.8 })
-      const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.52, metalness: 0.62, envMapIntensity: 0.8 })
-      const mesh = mergePart(parts, mat)
-      group.add(mesh)
-      this.scene.add(group)
-      this.shutters.push({ group, z, closed: false })
-    }
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* LIGHTS                                                              */
-  /* ------------------------------------------------------------------ */
-
-  _buildLights() {
-    const scene = this.scene
-    scene.fog = new THREE.FogExp2(0x070a0c, 0.041)
-    scene.background = new THREE.Color(0x050708)
-
-    this.hemi = new THREE.HemisphereLight(0x7d93a5, 0x17110e, 0.42)
-    scene.add(this.hemi)
-
-    this.key = new THREE.DirectionalLight(0xa9c2d8, 0.62)
-    this.key.position.set(2.5, 8, 5)
-    scene.add(this.key)
-    this.rim = new THREE.DirectionalLight(0xff6b3a, 0.34)
-    this.rim.position.set(-3, 3.5, -9)
-    scene.add(this.rim)
-
-    // practical point lights at alternating fixtures
-    const lightZ = [-13.5, -4.5, 4.5, 13.5]
-    for (let i = 0; i < lightZ.length; i++) {
-      const z = lightZ[i]
-      const fixture = this.fixtures.find((f) => Math.abs(f.z - z) < 0.01)
-      const color = fixture && fixture.warm ? 0xffc58a : 0xcfe6ff
-      const l = new THREE.PointLight(color, fixture && fixture.dead ? 0 : 11, 12, 2)
-      l.position.set(0, 2.92, z)
-      scene.add(l)
-      if (fixture) fixture.light = l
-      else this.fixtures.push({ z, dead: false, light: l, baseIntensity: 11, phase: i, tubeMat: null, glow: null, cone: null, warm: false })
-    }
-
-    // warm bulb light
-    this.bulbLight = new THREE.PointLight(0xff9a4e, 7, 6.5, 2)
-    this.bulbLight.position.set(-1.7, 2.55, 8.2)
-    scene.add(this.bulbLight)
-
-    // red end glow
-    this.endLight = new THREE.PointLight(0xff2a1a, 5, 8, 2)
-    this.endLight.position.set(0, 2.7, 18.1)
-    scene.add(this.endLight)
-
-    // menu lighting
-    const ml1 = new THREE.PointLight(0xffd6a8, 24, 8, 2)
-    ml1.position.set(-0.4, 2.5, 3.4)
-    scene.add(ml1)
-    const ml2 = new THREE.PointLight(0x7fd8ff, 18, 9, 2)
-    ml2.position.set(2.2, 2.2, -1.6)
-    scene.add(ml2)
-    this.menuLights = [ml1, ml2]
-    this.menuLights.forEach((l) => (l.visible = true))
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* DUST                                                                */
-  /* ------------------------------------------------------------------ */
-
-  _buildDust() {
-    const count = 520
-    const geo = new THREE.BufferGeometry()
-    const pos = new Float32Array(count * 3)
-    this.dustSeed = new Float32Array(count * 2)
-    for (let i = 0; i < count; i++) {
-      pos[i * 3] = rand(-2.9, 2.9)
-      pos[i * 3 + 1] = rand(0.05, 3.15)
-      pos[i * 3 + 2] = rand(-20, 20)
-      this.dustSeed[i * 2] = rand(0, TAU)
-      this.dustSeed[i * 2 + 1] = rand(0.2, 1)
-    }
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-    const mat = new THREE.PointsMaterial({
-      size: 0.028, map: this.tex.glow, transparent: true, opacity: 0.34,
-      color: 0xc9d4cf, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true,
-    })
-    const points = new THREE.Points(geo, mat)
-    points.frustumCulled = false
-    this.scene.add(points)
-    this.dust = points
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* MODES / ANIMATION                                                   */
-  /* ------------------------------------------------------------------ */
-
-  setMenuMode(on) {
-    this.menuMode = on
-    for (const l of this.menuLights) l.visible = on
-    this.hemi.intensity = on ? 0.5 : 0.42
-    this.key.intensity = on ? 0.9 : 0.62
-    this.rim.intensity = on ? 0.6 : 0.34
-    this.scene.fog.density = on ? 0.05 : 0.041
-  }
-
-  setShutters(closed, instant = false) {
-    this.shuttersClosed = closed
-    this.shutterTarget = closed ? 0 : 3.16
-    if (instant) {
-      for (const s of this.shutters) {
-        s.group.position.y = this.shutterTarget
-        s.closed = closed
-      }
-    }
-  }
-
-  update(dt, time, playerZ = 0) {
-    this.time = time
-    this.playerZ = playerZ
-    const t = time
-
-    // shutter motion
-    for (const s of this.shutters) {
-      const target = this.shuttersClosed ? 0 : 3.16
-      const prev = s.group.position.y
-      s.group.position.y = damp(s.group.position.y, target, 7, dt)
-      if (this.shuttersClosed && !s.closed && s.group.position.y < 0.03) {
-        s.closed = true
-        if (this.onShutterSlam) this.onShutterSlam(s.z)
-      }
-      if (!this.shuttersClosed && s.closed && s.group.position.y > 2.6) s.closed = false
-      if (Math.abs(prev - s.group.position.y) > 0.001 && this.onShutterMove) this.onShutterMove(s.z)
-    }
-
-    // fixture flicker
-    this.flickerCooldown = Math.max(0, this.flickerCooldown - dt)
-    for (const f of this.fixtures) {
-      if (f.dead) {
-        if (f.tubeMat) f.tubeMat.emissiveIntensity = 0.02 + Math.max(0, Math.sin(t * 0.7 + f.phase)) * 0.04
-        continue
-      }
-      const n1 = Math.sin(t * 2.3 + f.phase * 3.1) * 0.5 + 0.5
-      const n2 = Math.sin(t * 11.7 + f.phase * 8.3) * 0.5 + 0.5
-      let flick = 0.86 + n1 * 0.1 + n2 * 0.04
-      const drop = Math.sin(t * 0.63 + f.phase * 5.1)
-      let blackout = 0
-      if (drop > 0.975) {
-        const burst = Math.sin(t * 34 + f.phase) > 0.2 ? 0.06 : 0.9
-        flick *= burst
-        blackout = 1
-      }
-      if (Math.sin(t * 7.3 + f.phase * 2.2) > 0.992) flick *= 0.25
-      if (f.tubeMat) f.tubeMat.emissiveIntensity = 0.9 + flick * 4.6
-      if (f.glow) f.glow.material.opacity = flick * 0.42
-      if (f.cone) f.cone.material.uniforms.uOpacity.value = flick * 0.085
-      if (f.light) f.light.intensity = f.baseIntensity * flick
-      if (blackout && Math.abs(f.z - playerZ) < 11 && this.flickerCooldown <= 0) {
-        this.flickerCooldown = 1.4 + Math.random() * 2.5
-        if (this.onFlicker) this.onFlicker(f.z)
-      }
-    }
-
-    // bulb flicker
-    if (this.bulb) {
-      const bf = 0.7 + Math.sin(t * 3.7) * 0.12 + Math.sin(t * 17) * 0.05 + (Math.sin(t * 0.9) > 0.96 ? -0.5 : 0)
-      this.bulb.mat.emissiveIntensity = 1.5 + bf * 2.4
-      this.bulb.glow.material.opacity = bf * 0.5
-      this.bulbLight.intensity = 7 * clamp(bf, 0.2, 1.2)
-    }
-    this.endLight.intensity = 4.5 + Math.sin(t * 2.1) * 0.8
-
-    // sconces pulse subtly
-    if (this.sconceMat) this.sconceMat.emissiveIntensity = 1.0 + Math.sin(t * 1.3) * 0.12
-
-    // dust drift
-    if (this.dust) {
-      const p = this.dust.geometry.attributes.position
-      const arr = p.array
-      for (let i = 0; i < arr.length / 3; i++) {
-        const s = this.dustSeed[i * 2]
-        arr[i * 3] += Math.sin(t * 0.2 + s) * 0.0015
-        arr[i * 3 + 1] += Math.sin(t * 0.33 + s * 2.1) * 0.0012 + 0.0006
-        arr[i * 3 + 2] += 0.0018 * this.dustSeed[i * 2 + 1]
-        if (arr[i * 3 + 1] > 3.18) arr[i * 3 + 1] = 0.06
-        if (arr[i * 3] > 2.9) arr[i * 3] = -2.9
-        if (arr[i * 3] < -2.9) arr[i * 3] = 2.9
-        if (arr[i * 3 + 2] > playerZ + 16) arr[i * 3 + 2] = playerZ - 16
-        if (arr[i * 3 + 2] < playerZ - 16) arr[i * 3 + 2] = playerZ + 16
-      }
-      p.needsUpdate = true
-    }
+import * as THREE from 'three';
+
+/* ============================================================
+   RED CORRIDOR — abandoned wing of the Golden Dragon Hotel.
+   Procedural textures, instanced debris, practical fluorescents.
+   ============================================================ */
+
+const TAU = Math.PI * 2;
+const rnd = (a = 0, b = 1) => a + Math.random() * (b - a);
+const pick = (arr) => arr[(Math.random() * arr.length) | 0];
+
+function canvasTex(w, h, draw, repeat = [1, 1], srgb = true) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  draw(g, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(repeat[0], repeat[1]);
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+function noise(g, w, h, amount, alpha, size = 1) {
+  for (let i = 0; i < amount; i++) {
+    const v = Math.random() * 255 | 0;
+    g.fillStyle = `rgba(${v},${v},${v},${alpha * Math.random()})`;
+    g.fillRect(Math.random() * w, Math.random() * h, size * (0.5 + Math.random()), size * (0.5 + Math.random()));
   }
 }
 
-function shadeHexLocal(hex, f) {
-  const c = new THREE.Color(hex)
-  c.multiplyScalar(f)
-  return '#' + c.getHexString()
+/* ---------------- textures ---------------- */
+function floorTexture() {
+  return canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = '#242523';
+    g.fillRect(0, 0, w, h);
+    const tile = 128;
+    for (let y = 0; y < h; y += tile) {
+      for (let x = 0; x < w; x += tile) {
+        const v = 30 + Math.random() * 18;
+        g.fillStyle = `rgb(${v | 0},${(v + 1) | 0},${(v - 1) | 0})`;
+        g.fillRect(x + 2, y + 2, tile - 4, tile - 4);
+        // mottling
+        for (let i = 0; i < 22; i++) {
+          g.fillStyle = `rgba(${Math.random() * 30 + 20 | 0},${Math.random() * 28 + 20 | 0},${Math.random() * 24 + 18 | 0},${0.1 + Math.random() * 0.2})`;
+          g.beginPath();
+          g.ellipse(x + Math.random() * tile, y + Math.random() * tile, 2 + Math.random() * 20, 1 + Math.random() * 12, Math.random() * 3, 0, TAU);
+          g.fill();
+        }
+        if (Math.random() < 0.14) { // cracked tile
+          g.strokeStyle = 'rgba(8,8,8,.65)';
+          g.lineWidth = 1;
+          g.beginPath();
+          let px = x + Math.random() * tile, py = y + 2;
+          g.moveTo(px, py);
+          for (let s = 0; s < 5; s++) { px += rnd(-18, 18); py += rnd(12, 30); g.lineTo(px, py); }
+          g.stroke();
+        }
+      }
+    }
+    // grout
+    g.strokeStyle = 'rgba(7,8,7,.85)';
+    g.lineWidth = 4;
+    for (let i = 0; i <= w; i += tile) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i, h); g.stroke(); g.beginPath(); g.moveTo(0, i); g.lineTo(w, i); g.stroke(); }
+    // oil stains
+    for (let i = 0; i < 12; i++) {
+      const x = Math.random() * w, y = Math.random() * h, r = rnd(10, 70);
+      const grd = g.createRadialGradient(x, y, 1, x, y, r);
+      grd.addColorStop(0, `rgba(9,8,6,${rnd(0.2, 0.5)})`);
+      grd.addColorStop(1, 'rgba(9,8,6,0)');
+      g.fillStyle = grd; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+    }
+    noise(g, w, h, 9000, 0.1, 1.5);
+  }, [3, 26]);
+}
+
+function wallTexture() {
+  return canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = '#343630';
+    g.fillRect(0, 0, w, h);
+    // plaster patches
+    for (let i = 0; i < 70; i++) {
+      const x = Math.random() * w, y = Math.random() * h;
+      g.fillStyle = `rgba(${rnd(45, 72) | 0},${rnd(46, 70) | 0},${rnd(38, 58) | 0},${rnd(0.08, 0.3)})`;
+      g.beginPath();
+      g.ellipse(x, y, rnd(10, 70), rnd(6, 40), Math.random() * 3, 0, TAU);
+      g.fill();
+    }
+    // peeled sections showing brick
+    for (let i = 0; i < 9; i++) {
+      const x = Math.random() * w, y = Math.random() * h * 0.8;
+      const pw = rnd(25, 90), ph = rnd(18, 60);
+      g.fillStyle = 'rgba(24,20,17,.8)';
+      g.beginPath();
+      g.moveTo(x, y);
+      for (let s = 0; s < 7; s++) g.lineTo(x + Math.cos(s / 7 * TAU) * pw * rnd(0.5, 1), y + Math.sin(s / 7 * TAU) * ph * rnd(0.5, 1));
+      g.closePath(); g.fill();
+      g.strokeStyle = 'rgba(16,14,12,.5)'; g.lineWidth = 1;
+      for (let b = 0; b < 5; b++) { g.beginPath(); g.moveTo(x - pw * 0.5, y + b * ph / 5); g.lineTo(x + pw * 0.5, y + b * ph / 5); g.stroke(); }
+    }
+    // vertical water streaks
+    for (let i = 0; i < 26; i++) {
+      const x = Math.random() * w;
+      const grd = g.createLinearGradient(0, 0, 0, h);
+      grd.addColorStop(0, `rgba(12,14,12,${rnd(0.1, 0.32)})`);
+      grd.addColorStop(0.7, `rgba(12,14,12,${rnd(0.04, 0.15)})`);
+      grd.addColorStop(1, 'rgba(12,14,12,0)');
+      g.fillStyle = grd;
+      g.fillRect(x, 0, rnd(1, 8), h);
+    }
+    // bottom grime
+    const grd = g.createLinearGradient(0, h * 0.62, 0, h);
+    grd.addColorStop(0, 'rgba(9,9,8,0)');
+    grd.addColorStop(1, 'rgba(9,9,8,.72)');
+    g.fillStyle = grd; g.fillRect(0, h * 0.62, w, h * 0.38);
+    noise(g, w, h, 7000, 0.12, 1.4);
+  }, [10, 2]);
+}
+
+function ceilingTexture() {
+  return canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#252622'; g.fillRect(0, 0, w, h);
+    noise(g, w, h, 3500, 0.14, 2);
+    for (let i = 0; i < 10; i++) {
+      const x = Math.random() * w, y = Math.random() * h;
+      const grd = g.createRadialGradient(x, y, 1, x, y, rnd(15, 60));
+      grd.addColorStop(0, 'rgba(8,8,7,.5)'); grd.addColorStop(1, 'rgba(8,8,7,0)');
+      g.fillStyle = grd; g.beginPath(); g.arc(x, y, 60, 0, TAU); g.fill();
+    }
+  }, [4, 20]);
+}
+
+function metalTexture() {
+  return canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#2c3032'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 120; i++) {
+      g.fillStyle = `rgba(${rnd(30, 80) | 0},${rnd(30, 70) | 0},${rnd(30, 60) | 0},${rnd(0.05, 0.25)})`;
+      g.fillRect(0, Math.random() * h, w, rnd(0.5, 2));
+    }
+    for (let i = 0; i < 16; i++) {
+      const x = Math.random() * w, y = Math.random() * h, r = rnd(3, 20);
+      const grd = g.createRadialGradient(x, y, 1, x, y, r);
+      grd.addColorStop(0, 'rgba(70,40,20,.5)'); grd.addColorStop(1, 'rgba(70,40,20,0)');
+      g.fillStyle = grd; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+    }
+    noise(g, w, h, 2500, 0.12, 1);
+  }, [1, 1]);
+}
+
+function radialTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,255,255,0)', size = 128) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(size / 2, size / 2, 1, size / 2, size / 2, size / 2);
+  grd.addColorStop(0, inner);
+  grd.addColorStop(0.45, 'rgba(255,255,255,.35)');
+  grd.addColorStop(1, outer);
+  g.fillStyle = grd; g.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function shaftTexture() {
+  return canvasTex(128, 256, (g, w, h) => {
+    const grd = g.createLinearGradient(0, 0, 0, h);
+    grd.addColorStop(0, 'rgba(255,255,255,.7)');
+    grd.addColorStop(0.35, 'rgba(255,255,255,.18)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, w, h);
+    const grd2 = g.createLinearGradient(0, 0, w, 0);
+    grd2.addColorStop(0, 'rgba(0,0,0,1)'); grd2.addColorStop(0.25, 'rgba(0,0,0,0)');
+    grd2.addColorStop(0.75, 'rgba(0,0,0,0)'); grd2.addColorStop(1, 'rgba(0,0,0,1)');
+    g.globalCompositeOperation = 'destination-out';
+    g.fillStyle = grd2; g.fillRect(0, 0, w, h);
+  });
+}
+
+function bloodTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 256, 256);
+  for (let i = 0; i < 26; i++) {
+    const x = 128 + rnd(-40, 40), y = 128 + rnd(-34, 34), r = rnd(6, 34);
+    g.fillStyle = `rgba(${rnd(70, 120) | 0},${rnd(4, 16) | 0},${rnd(6, 16) | 0},${rnd(0.4, 0.9)})`;
+    g.beginPath(); g.ellipse(x, y, r, r * rnd(0.5, 1), Math.random() * 3, 0, TAU); g.fill();
+  }
+  for (let i = 0; i < 16; i++) {
+    g.strokeStyle = `rgba(${rnd(70, 110) | 0},8,8,${rnd(0.3, 0.7)})`;
+    g.lineWidth = rnd(1, 4);
+    g.beginPath();
+    g.moveTo(128 + rnd(-30, 30), 128 + rnd(-20, 20));
+    g.lineTo(128 + rnd(-90, 90), 128 + rnd(-90, 90));
+    g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function graffitiTexture(text, color, size = 78) {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 256;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 512, 256);
+  g.translate(256, 140);
+  g.rotate(rnd(-0.06, 0.06));
+  g.font = `900 ${size}px Impact, "Arial Black", sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  for (let i = 0; i < 9; i++) {
+    g.fillStyle = color;
+    g.globalAlpha = rnd(0.05, 0.14);
+    g.fillText(text, rnd(-4, 4), rnd(-4, 4));
+  }
+  g.globalAlpha = 0.82;
+  g.fillStyle = color;
+  g.fillText(text, 0, 0);
+  // drips
+  g.globalAlpha = 0.55;
+  for (let i = 0; i < 10; i++) {
+    const x = rnd(-200, 200);
+    g.fillRect(x, 40, rnd(1, 3), rnd(10, 60));
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function signTexture(text, color = '#ff2b22', bg = '#0b0a09') {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = bg; g.fillRect(0, 0, 256, 128);
+  g.strokeStyle = 'rgba(255,255,255,.12)'; g.lineWidth = 3; g.strokeRect(6, 6, 244, 116);
+  g.font = '900 62px "Arial Narrow", Impact, sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = color; g.shadowColor = color; g.shadowBlur = 18;
+  g.fillText(text, 128, 68);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function numberTexture(num) {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 96;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 128, 96);
+  g.font = '700 52px "Arial Narrow", Arial, sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillStyle = 'rgba(210,200,170,.62)';
+  g.fillText(num, 64, 50);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+function posterTexture(kind) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 360;
+  const g = c.getContext('2d');
+  if (kind === 0) {
+    g.fillStyle = '#b9b2a0'; g.fillRect(0, 0, 256, 360);
+    g.fillStyle = '#242220'; g.font = '900 40px "Arial Narrow", sans-serif'; g.textAlign = 'center';
+    g.fillText('MISSING', 128, 56);
+    g.fillStyle = '#3c3a35'; g.fillRect(48, 80, 160, 180);
+    g.fillStyle = '#5a564c'; g.beginPath(); g.arc(128, 150, 42, 0, TAU); g.fill();
+    g.fillRect(86, 190, 84, 70);
+    g.fillStyle = '#2a2825'; g.font = '600 14px Arial'; g.fillText('HAVE YOU SEEN HIM?', 128, 290);
+    g.font = '11px Arial'; g.fillText('LAST SEEN · 4TH FLOOR · 03:00', 128, 312);
+  } else {
+    g.fillStyle = '#8f1a18'; g.fillRect(0, 0, 256, 360);
+    g.fillStyle = '#0e0d0c'; g.fillRect(12, 12, 232, 336);
+    g.fillStyle = '#d8cbb2'; g.font = '900 46px "Arial Narrow", sans-serif'; g.textAlign = 'center';
+    g.fillText('NO', 128, 90); g.fillText('ENTRY', 128, 140);
+    g.strokeStyle = '#c22a26'; g.lineWidth = 5;
+    g.beginPath(); g.arc(128, 236, 58, 0, TAU); g.stroke();
+    g.beginPath(); g.moveTo(88, 196); g.lineTo(168, 276); g.stroke();
+    g.fillStyle = 'rgba(216,203,178,.5)'; g.font = '11px Arial';
+    g.fillText('AUTHORIZED PERSONNEL', 128, 330);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/* ============================================================
+   World
+   ============================================================ */
+export class World {
+  constructor(scene, opts = {}) {
+    this.scene = scene;
+    this.time = 0;
+    this.fixtures = [];
+    this.anims = [];
+    this.mobile = !!opts.mobile;
+    this.bounds = { x: 2.42, zMin: -24, zMax: 24 };
+    this.spawnZ = -14;
+    this.build();
+  }
+
+  build() {
+    const S = this.scene;
+    const length = 60;
+    const halfW = 3.2;
+    const height = 3.45;
+
+    S.fog = new THREE.Fog(0x080a0b, 11, 46);
+    S.background = new THREE.Color(0x060808);
+
+    // lights
+    const hemi = new THREE.HemisphereLight(0x5d7884, 0x15100c, 0.95);
+    S.add(hemi);
+    this.hemi = hemi;
+
+    const ambient = new THREE.AmbientLight(0x2d3a40, 0.55);
+    S.add(ambient);
+
+    const dir = new THREE.DirectionalLight(0x9fb6c2, 0.85);
+    dir.position.set(-6, 8, 6);
+    S.add(dir);
+
+    const dir2 = new THREE.DirectionalLight(0xffcfa0, 0.35);
+    dir2.position.set(5, 5, -8);
+    S.add(dir2);
+
+    const floorTex = floorTexture();
+    const wallTex = wallTexture();
+    const ceilTex = ceilingTexture();
+    const metalTex = metalTexture();
+
+    const floorMat = new THREE.MeshPhongMaterial({ map: floorTex, color: 0x9a9a96, shininess: 48, specular: 0x2c3030 });
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2, length), floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, 0, 0);
+    S.add(floor);
+
+    const wallMat = new THREE.MeshLambertMaterial({ map: wallTex, color: 0x8b8c84 });
+    const wallGeo = new THREE.PlaneGeometry(length, height);
+    const wallL = new THREE.Mesh(wallGeo, wallMat);
+    wallL.rotation.y = Math.PI / 2;
+    wallL.position.set(-halfW, height / 2, 0);
+    S.add(wallL);
+    const wallR = new THREE.Mesh(wallGeo, wallMat);
+    wallR.rotation.y = -Math.PI / 2;
+    wallR.position.set(halfW, height / 2, 0);
+    S.add(wallR);
+
+    const ceilMat = new THREE.MeshLambertMaterial({ map: ceilTex, color: 0x6a6b64 });
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2, length), ceilMat);
+    ceil.rotation.x = Math.PI / 2;
+    ceil.position.y = height;
+    S.add(ceil);
+
+    // end walls
+    const endMat = new THREE.MeshLambertMaterial({ map: wallTex.clone(), color: 0x6d6e68 });
+    endMat.map.repeat.set(1, 1);
+    for (const z of [-length / 2, length / 2]) {
+      const end = new THREE.Mesh(new THREE.PlaneGeometry(halfW * 2, height), endMat);
+      end.position.set(0, height / 2, z);
+      end.rotation.y = z < 0 ? 0 : Math.PI;
+      S.add(end);
+    }
+
+    // wainscot
+    const wainMat = new THREE.MeshPhongMaterial({ map: metalTex, color: 0x5f615c, shininess: 18, specular: 0x191a19 });
+    for (const side of [-1, 1]) {
+      const strip = new THREE.Mesh(new THREE.PlaneGeometry(length, 1.05), wainMat);
+      strip.rotation.y = side * Math.PI / 2;
+      strip.position.set(side * (halfW - 0.012), 0.53, 0);
+      S.add(strip);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, length), new THREE.MeshPhongMaterial({ color: 0x2c2d29, shininess: 30 }));
+      rail.position.set(side * (halfW - 0.03), 1.07, 0);
+      S.add(rail);
+    }
+
+    // pilasters + ceiling beams
+    const pillarMat = new THREE.MeshLambertMaterial({ color: 0x4c4d47 });
+    const beamMat = new THREE.MeshLambertMaterial({ color: 0x2a2b28 });
+    const pillarGeo = new THREE.BoxGeometry(0.34, height, 0.46);
+    const beamGeo = new THREE.BoxGeometry(halfW * 2, 0.28, 0.34);
+    for (let z = -27; z <= 27; z += 6) {
+      for (const side of [-1, 1]) {
+        const p = new THREE.Mesh(pillarGeo, pillarMat);
+        p.position.set(side * (halfW - 0.12), height / 2, z);
+        S.add(p);
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.54), beamMat);
+        trim.position.set(side * (halfW - 0.14), 1.12, z);
+        S.add(trim);
+      }
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.set(0, height - 0.14, z);
+      S.add(beam);
+    }
+
+    this.buildPipes(S, halfW, height);
+    this.buildDoors(S, halfW, height);
+    this.buildWindows(S, halfW, height);
+    this.buildLights(S, height);
+    this.buildProps(S, halfW, height);
+    this.buildDecals(S, halfW, height);
+    this.buildEnd(S, halfW, height, length);
+    this.buildDust(S, halfW, height, length);
+    this.buildDebris(S, halfW);
+  }
+
+  buildPipes(S, halfW, height) {
+    const pipeMat = new THREE.MeshPhongMaterial({ color: 0x3b3d3a, shininess: 50, specular: 0x555555 });
+    const rustMat = new THREE.MeshLambertMaterial({ color: 0x4a3326 });
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 3; i++) {
+        const y = 2.25 + i * 0.28;
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.035 + i * 0.012, 0.035 + i * 0.012, 58, 6), i === 1 ? rustMat : pipeMat);
+        pipe.rotation.x = Math.PI / 2;
+        pipe.position.set(side * (halfW - 0.18 - i * 0.05), y, 0);
+        S.add(pipe);
+      }
+      // brackets
+      for (let z = -27; z < 28; z += 9) {
+        const br = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.9, 0.05), pipeMat);
+        br.position.set(side * (halfW - 0.2), 2.4, z);
+        S.add(br);
+      }
+    }
+    // hanging cable loops
+    const cableMat = new THREE.MeshBasicMaterial({ color: 0x0c0c0c });
+    for (let i = 0; i < 5; i++) {
+      const z = -22 + i * 10 + rnd(-2, 2);
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-halfW + 0.3, 3.2, z),
+        new THREE.Vector3(-1.4 + rnd(-.4, .4), 2.5 + rnd(-.3, .2), z + rnd(-1, 1)),
+        new THREE.Vector3(0.2 + rnd(-.5, .5), 2.72 + rnd(-.2, .3), z + rnd(-1.2, 1.2)),
+        new THREE.Vector3(halfW - 0.3, 3.15, z + rnd(-1, 1)),
+      ]);
+      const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 16, 0.012, 3, false), cableMat);
+      S.add(tube);
+    }
+    // broken dangling tube
+    const broken = new THREE.Group();
+    broken.position.set(0.9, 3.32, 5.4);
+    const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.9, 3), cableMat);
+    wire.position.y = -0.45; broken.add(wire);
+    const tubeMat = new THREE.MeshBasicMaterial({ color: 0x7a807c });
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 1.1, 6), tubeMat);
+    tube.position.set(0, -1.0, 0); tube.rotation.z = 0.7; broken.add(tube);
+    S.add(broken);
+  }
+
+  buildDoors(S, halfW, height) {
+    const doorMat = new THREE.MeshPhongMaterial({ map: metalTexture(), color: 0x6f716b, shininess: 22, specular: 0x222222 });
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x272825 });
+    const darkMat = new THREE.MeshBasicMaterial({ color: 0x030303 });
+    const doors = [
+      { z: -19, side: -1, num: '07', open: false },
+      { z: -11, side: 1, num: '09', open: false },
+      { z: -3, side: -1, num: '11', open: true },
+      { z: 8, side: 1, num: '12', open: false },
+      { z: 16, side: -1, num: '14', open: false },
+      { z: 23, side: 1, num: '16', open: true },
+    ];
+    for (const d of doors) {
+      const g = new THREE.Group();
+      g.position.set(d.side * (halfW - 0.02), 0, d.z);
+      g.rotation.y = d.side > 0 ? Math.PI : 0;
+      // recess / dark room
+      if (d.open) {
+        const room = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 2.25), darkMat);
+        room.position.set(-d.side * 0.03, 1.12, 0);
+        room.rotation.y = d.side > 0 ? Math.PI : 0;
+        g.add(room);
+        const red = new THREE.PointLight(0x7a0d0d, this.mobile ? 1.1 : 1.5, 3.2, 2);
+        red.position.set(-d.side * 0.6, 1.7, 0);
+        g.add(red);
+        this.anims.push({ kind: 'light', light: red, seed: rnd(0, 10) });
+      }
+      // frame
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.42, 1.32), frameMat);
+      frame.position.set(-d.side * 0.01, 1.21, 0);
+      g.add(frame);
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.06, 2.18, 1.08), doorMat);
+      door.position.set(-d.side * 0.06, 1.09, 0);
+      if (d.open) { door.rotation.y = d.side * 0.95; door.position.x = -d.side * 0.05; }
+      g.add(door);
+      // panel details
+      for (const yy of [0.55, 1.62]) {
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.55, 0.62), frameMat);
+        panel.position.set(-d.side * 0.1, yy, 0);
+        if (!d.open) g.add(panel);
+      }
+      const handle = new THREE.Mesh(new THREE.SphereGeometry(0.038, 6, 5), new THREE.MeshPhongMaterial({ color: 0x9c9282, shininess: 80 }));
+      handle.position.set(-d.side * 0.14, 1.03, 0.38);
+      g.add(handle);
+      const numTex = numberTexture(d.num);
+      const num = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.15), new THREE.MeshBasicMaterial({ map: numTex, transparent: true }));
+      num.position.set(-d.side * 0.13, 2.06, 0);
+      num.rotation.y = d.side > 0 ? -Math.PI / 2 : Math.PI / 2;
+      g.add(num);
+      S.add(g);
+    }
+    // crime scene tape across open door
+    const tapeMat = new THREE.MeshBasicMaterial({ color: 0xd9b32a, side: THREE.DoubleSide });
+    for (let i = 0; i < 2; i++) {
+      const tape = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 0.1), tapeMat);
+      tape.position.set(-halfW + 0.3, 1.45 + i * 0.28, -3.05 + i * 0.05);
+      tape.rotation.set(0.1, Math.PI / 2, 0.06);
+      S.add(tape);
+    }
+  }
+
+  buildWindows(S, halfW, height) {
+    const glassMat = new THREE.MeshBasicMaterial({ color: 0x27455a });
+    const glowMat = new THREE.MeshBasicMaterial({ map: radialTexture('rgba(120,180,215,.9)', 'rgba(30,60,90,0)'), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    const woodMat = new THREE.MeshLambertMaterial({ color: 0x3d2c1e });
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x2a2b28 });
+    const shaftMat = new THREE.MeshBasicMaterial({ map: shaftTexture(), color: 0x9fc7df, transparent: true, opacity: 0.18, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const winZ = [-16, 1, 18];
+    for (const z of winZ) {
+      const g = new THREE.Group();
+      g.position.set(halfW - 0.02, 0, z);
+      // opening
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.35), glassMat);
+      glass.position.set(-0.02, 2.0, 0);
+      glass.rotation.y = -Math.PI / 2;
+      g.add(glass);
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.0), glowMat);
+      glow.position.set(-0.15, 2.0, 0);
+      glow.rotation.y = -Math.PI / 2;
+      g.add(glow);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.55, 2.1), frameMat);
+      frame.position.set(0.02, 2.0, 0);
+      g.add(frame);
+      // boards
+      for (let i = 0; i < 4; i++) {
+        const board = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.15, 2.0), woodMat);
+        board.position.set(-0.09, 1.45 + i * 0.4, rnd(-0.1, 0.1));
+        board.rotation.x = rnd(-0.1, 0.1);
+        g.add(board);
+      }
+      // floor light pool
+      const pool = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 2.4), new THREE.MeshBasicMaterial({
+        map: radialTexture('rgba(90,150,190,.5)', 'rgba(20,40,60,0)'), transparent: true,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      }));
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(-1.7, 0.018, z);
+      S.add(pool);
+      // volumetric shaft
+      const shaft = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 4.6), shaftMat);
+      shaft.position.set(1.7, 2.15, z);
+      shaft.rotation.set(0, -Math.PI / 2, -0.62);
+      S.add(shaft);
+      S.add(g);
+    }
+  }
+
+  buildLights(S, height) {
+    const housingMat = new THREE.MeshLambertMaterial({ color: 0x2b2d2a });
+    const tubeGeo = new THREE.BoxGeometry(0.07, 0.045, 1.28);
+    const housingGeo = new THREE.BoxGeometry(0.28, 0.1, 1.5);
+    const glowMat = new THREE.SpriteMaterial({ map: radialTexture('rgba(255,235,190,.85)', 'rgba(255,200,120,0)'), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.5 });
+    const lightPositions = [
+      { z: 23, color: 0xffd9a0, mode: 'steady' },
+      { z: 16, color: 0xffcf92, mode: 'flicker' },
+      { z: 9, color: 0xffd9a0, mode: 'dying' },
+      { z: 2, color: 0xffcf92, mode: 'flicker' },
+      { z: -5, color: 0xffd9a0, mode: 'steady' },
+      { z: -12, color: 0xffc78a, mode: 'flicker' },
+      { z: -19, color: 0xffd9a0, mode: 'dying' },
+      { z: -26, color: 0xffcf92, mode: 'steady' },
+    ];
+    const litIndex = new Set(this.mobile ? [0, 3, 5, 7] : [0, 1, 2, 3, 4, 5, 6, 7]);
+    lightPositions.forEach((cfg, i) => {
+      const z = cfg.z;
+      const g = new THREE.Group();
+      g.position.set(0, height - 0.18, z);
+      const housing = new THREE.Mesh(housingGeo, housingMat);
+      g.add(housing);
+      const wire = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.16, 3), housingMat);
+      wire.position.y = 0.13; g.add(wire);
+      const tubeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(cfg.color) });
+      const tube = new THREE.Mesh(tubeGeo, tubeMat);
+      tube.position.y = -0.065;
+      g.add(tube);
+      const glow = new THREE.Sprite(glowMat.clone());
+      glow.scale.set(2.2, 2.2, 1);
+      glow.position.y = -0.2;
+      g.add(glow);
+      let light = null;
+      if (litIndex.has(i)) {
+        light = new THREE.PointLight(cfg.color, 26, 15, 2);
+        light.position.set(0, -0.35, 0);
+        g.add(light);
+      }
+      S.add(g);
+      this.fixtures.push({
+        group: g, tube, tubeMat, glow, light, base: 1,
+        color: new THREE.Color(cfg.color), mode: cfg.mode,
+        seed: i * 3.7 + rnd(0, 2), z,
+        intensity: 1,
+      });
+    });
+    // floor pools under lights
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: radialTexture('rgba(255,210,150,.55)', 'rgba(120,80,40,0)'),
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.3,
+    });
+    for (const f of this.fixtures) {
+      const pool = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 5.2), poolMat);
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(0, 0.016, f.z);
+      S.add(pool);
+      f.pool = pool;
+    }
+    // red exit glow at far end
+    const exitLight = new THREE.PointLight(0xff1a10, 9, 8, 2);
+    exitLight.position.set(0, 2.6, -28.5);
+    S.add(exitLight);
+    this.exitLight = exitLight;
+  }
+
+  buildProps(S, halfW, height) {
+    const metal = new THREE.MeshPhongMaterial({ color: 0x4e5352, shininess: 40, specular: 0x3a3a3a });
+    const rust = new THREE.MeshLambertMaterial({ color: 0x4a3528 });
+    const dark = new THREE.MeshLambertMaterial({ color: 0x1c1c1b });
+    const plastic = new THREE.MeshLambertMaterial({ color: 0x17191a });
+
+    // lockers near player start
+    for (let i = 0; i < 4; i++) {
+      const l = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.85, 0.46), metal);
+      l.position.set(-halfW + 0.36, 0.93, 20.2 + i * 0.48);
+      S.add(l);
+      const vent = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.2, 0.3), dark);
+      vent.position.set(-halfW + 0.58, 1.55, 20.2 + i * 0.48);
+      S.add(vent);
+    }
+    // crates
+    const crate = (x, z, s = 1, ry = 0) => {
+      const c = new THREE.Mesh(new THREE.BoxGeometry(0.55 * s, 0.45 * s, 0.55 * s), rust);
+      c.position.set(x, 0.225 * s, z); c.rotation.y = ry; S.add(c);
+      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.58 * s, 0.04, 0.58 * s), dark);
+      edge.position.set(x, 0.45 * s, z); edge.rotation.y = ry; S.add(edge);
+    };
+    crate(-2.65, 13.2, 1.1, 0.2);
+    crate(-2.55, 12.6, 0.8, -0.3);
+    crate(2.6, -8.4, 1.2, 0.5);
+    crate(2.5, -7.8, 0.7, 0.1);
+    crate(-2.6, -16.5, 0.9, 0.4);
+
+    // overturned chair
+    const chair = new THREE.Group();
+    chair.position.set(1.95, 0.12, 6.4);
+    chair.rotation.set(1.35, 0.4, 0.2);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 0.5), dark);
+    chair.add(seat);
+    for (const [sx, sz] of [[-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.5, 0.04), metal);
+      leg.position.set(sx, -0.25, sz); chair.add(leg);
+    }
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.55, 0.05), dark);
+    back.position.set(0, 0.3, -0.23); chair.add(back);
+    S.add(chair);
+
+    // trash bags
+    for (const [x, z, s] of [[-2.4, -5.5, 0.45], [-2.2, -5.9, 0.32], [2.45, 17.4, 0.4], [2.1, 18.0, 0.3]]) {
+      const bag = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), plastic);
+      bag.scale.set(s, s * 1.25, s);
+      bag.position.set(x, s * 1.15, z);
+      S.add(bag);
+      const tie = new THREE.Mesh(new THREE.ConeGeometry(s * 0.3, s * 0.4, 5), plastic);
+      tie.position.set(x, s * 2.2, z);
+      S.add(tie);
+    }
+
+    // fallen locker / debris slabs
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.12, 1.8), metal);
+    slab.position.set(2.35, 0.06, -3.0); slab.rotation.set(0, 0.3, 0.06); S.add(slab);
+
+    // puddles — kept away from the spawn point so the camera never sits
+    // directly over one and reads it as a dark dome at the bottom of frame.
+    const puddleMat = new THREE.MeshPhongMaterial({ color: 0x0a1114, shininess: 70, specular: 0x56666e, transparent: true, opacity: 0.55 });
+    const puddles = [[-1.4, -2.2, 1.7, 0.9], [1.9, -13, 1.0, 0.5], [-0.6, 20, 0.9, 0.5], [0.2, -20, 1.3, 0.6], [1.6, 16.8, 1.0, 0.55]];
+    for (const [x, z, sx, sz] of puddles) {
+      const p = new THREE.Mesh(new THREE.CircleGeometry(1, 18), puddleMat);
+      p.rotation.x = -Math.PI / 2;
+      p.scale.set(sx, sz, 1);
+      p.position.set(x, 0.012, z);
+      S.add(p);
+      const sheen = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 2.4), new THREE.MeshBasicMaterial({
+        map: radialTexture('rgba(150,190,210,.25)', 'rgba(30,50,60,0)'), transparent: true,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+      }));
+      sheen.rotation.x = -Math.PI / 2;
+      sheen.position.set(x, 0.014, z);
+      sheen.scale.set(sx, sz, 1);
+      S.add(sheen);
+    }
+
+    // scattered papers
+    const paperMat = new THREE.MeshLambertMaterial({ color: 0xb8b2a2, side: THREE.DoubleSide });
+    for (let i = 0; i < 16; i++) {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(rnd(0.14, 0.28), rnd(0.18, 0.3)), paperMat);
+      p.rotation.set(-Math.PI / 2 + rnd(-0.15, 0.15), 0, rnd(0, TAU));
+      p.position.set(rnd(-2.5, 2.5), 0.015 + i * 0.0004, rnd(-22, 22));
+      S.add(p);
+    }
+
+    // barrier / caution post
+    const barrier = new THREE.Group();
+    barrier.position.set(-1.7, 0, -9.5);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.16, 0.06), new THREE.MeshLambertMaterial({ color: 0xc4a12a }));
+    bar.position.y = 0.95; barrier.add(bar);
+    for (const x of [-1.05, 1.05]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.0, 0.5), metal);
+      leg.position.set(x, 0.5, 0); barrier.add(leg);
+    }
+    S.add(barrier);
+  }
+
+  buildDecals(S, halfW, height) {
+    const bloodMat = new THREE.MeshBasicMaterial({ map: bloodTexture(), transparent: true, opacity: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
+    const bloods = [
+      [1.2, 0.02, -6.5, 1.7, -Math.PI / 2, 0],
+      [-1.8, 0.02, 11.0, 1.1, -Math.PI / 2, 1],
+      [0.4, 0.02, -18.0, 2.1, -Math.PI / 2, 2],
+      [2.6, 0.02, 3.0, 0.9, -Math.PI / 2, 3],
+    ];
+    for (const [x, y, z, s, rx, i] of bloods) {
+      const b = new THREE.Mesh(new THREE.PlaneGeometry(s, s), bloodMat);
+      b.rotation.set(rx, 0, i * 1.3);
+      b.position.set(x, y, z);
+      S.add(b);
+    }
+    // blood on walls
+    for (const [side, z, y, s] of [[-1, -7.2, 1.25, 1.2], [1, 9.8, 1.5, 0.9], [1, -14.5, 0.95, 1.4]]) {
+      const b = new THREE.Mesh(new THREE.PlaneGeometry(s, s * 1.3), bloodMat);
+      b.position.set(side * (halfW - 0.02), y, z);
+      b.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+      S.add(b);
+    }
+
+    // graffiti
+    const graffiti = [
+      { side: -1, z: 5.2, y: 1.9, text: 'NO WAY OUT', color: '#8e1d1a', scale: 2.6 },
+      { side: 1, z: -7.5, y: 1.6, text: 'THEY HEAR YOU', color: '#b8b09c', scale: 2.4 },
+      { side: -1, z: -14.5, y: 1.2, text: 'RUN', color: '#a32420', scale: 1.7 },
+      { side: 1, z: 13.8, y: 1.85, text: '13', color: '#c3b99f', scale: 1.3 },
+    ];
+    for (const g of graffiti) {
+      const tex = graffitiTexture(g.text, g.color);
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(g.scale, g.scale * 0.5), new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.88, depthWrite: false }));
+      m.position.set(g.side * (halfW - 0.025), g.y, g.z);
+      m.rotation.y = g.side > 0 ? -Math.PI / 2 : Math.PI / 2;
+      S.add(m);
+    }
+
+    // posters
+    for (const [side, z, kind, y] of [[-1, 1.2, 0, 1.55], [1, -1.5, 1, 1.65], [1, 21.0, 0, 1.4]]) {
+      const tex = posterTexture(kind);
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(0.52, 0.73), new THREE.MeshLambertMaterial({ map: tex, color: 0x9a968a }));
+      p.position.set(side * (halfW - 0.025), y, z);
+      p.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+      p.rotation.z = rnd(-0.06, 0.06);
+      S.add(p);
+    }
+
+    // handprints
+    const hpMat = new THREE.MeshBasicMaterial({ color: 0x6e0f10, transparent: true, opacity: 0.55, depthWrite: false });
+    for (let i = 0; i < 5; i++) {
+      const x = 1.8 + rnd(-0.2, 0.3), z = -11.5 + i * 0.35;
+      const hp = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.24), hpMat);
+      hp.position.set(x, 1.25 + rnd(-0.15, 0.3), z);
+      hp.rotation.y = -Math.PI / 2;
+      S.add(hp);
+    }
+  }
+
+  buildEnd(S, halfW, height, length) {
+    // double exit doors far end
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0x222320 });
+    const doorMat = new THREE.MeshPhongMaterial({ map: metalTexture(), color: 0x5a5c57, shininess: 30 });
+    const g = new THREE.Group();
+    g.position.set(0, 0, -length / 2 + 0.03);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.6, 0.12), frameMat);
+    frame.position.y = 1.3; g.add(frame);
+    for (const side of [-1, 1]) {
+      const d = new THREE.Mesh(new THREE.BoxGeometry(1.04, 2.35, 0.08), doorMat);
+      d.position.set(side * 0.53, 1.18, 0.06);
+      g.add(d);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.06, 0.08), new THREE.MeshPhongMaterial({ color: 0x8e8a7d, shininess: 80 }));
+      bar.position.set(side * 0.53, 1.05, 0.12);
+      g.add(bar);
+    }
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.55), new THREE.MeshBasicMaterial({ map: signTexture('EXIT'), transparent: true }));
+    sign.position.set(0, 2.82, 0.1);
+    g.add(sign);
+    const signGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialTexture('rgba(255,40,25,.55)', 'rgba(120,0,0,0)'), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    signGlow.scale.set(3.4, 3.4, 1);
+    signGlow.position.set(0, 2.8, 0.2);
+    g.add(signGlow);
+    S.add(g);
+
+    // near end: boarded door
+    const boards = new THREE.Group();
+    boards.position.set(0, 0, length / 2 - 0.03);
+    boards.rotation.y = Math.PI;
+    const door = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.4, 0.1), new THREE.MeshLambertMaterial({ color: 0x2c2a25 }));
+    door.position.y = 1.2; boards.add(door);
+    for (let i = 0; i < 6; i++) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.16, 0.08), new THREE.MeshLambertMaterial({ color: 0x4a3828 }));
+      b.position.set(0, 0.4 + i * 0.38, 0.08);
+      b.rotation.z = rnd(-0.06, 0.06);
+      boards.add(b);
+    }
+    S.add(boards);
+  }
+
+  buildDust(S, halfW, height, length) {
+    const count = this.mobile ? 180 : 320;
+    const pos = new Float32Array(count * 3);
+    const seed = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = rnd(-halfW + 0.2, halfW - 0.2);
+      pos[i * 3 + 1] = rnd(0.2, height - 0.2);
+      pos[i * 3 + 2] = rnd(-length / 2, length / 2);
+      seed[i] = Math.random();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xcfc2a4, size: 0.017, transparent: true, opacity: 0.4,
+      blending: THREE.AdditiveBlending, depthWrite: false, sizeAttenuation: true,
+    });
+    this.dust = new THREE.Points(geo, mat);
+    this.dust.frustumCulled = false;
+    this.dustSeeds = seed;
+    S.add(this.dust);
+  }
+
+  buildDebris(S, halfW) {
+    const count = this.mobile ? 46 : 80;
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshLambertMaterial({ color: 0x3a3833 });
+    const inst = new THREE.InstancedMesh(geo, mat, count);
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const s = new THREE.Vector3();
+    const p = new THREE.Vector3();
+    for (let i = 0; i < count; i++) {
+      const nearWall = Math.random() < 0.7;
+      const x = nearWall ? (Math.random() < 0.5 ? -1 : 1) * rnd(1.7, 2.85) : rnd(-1.6, 1.6);
+      p.set(x, rnd(0.01, 0.06), rnd(-24, 24));
+      e.set(rnd(-0.15, 0.15), rnd(0, TAU), rnd(-0.15, 0.15));
+      q.setFromEuler(e);
+      const sc = rnd(0.04, 0.22);
+      s.set(sc * rnd(0.5, 1.4), rnd(0.015, 0.055), sc * rnd(0.6, 1.8));
+      m.compose(p, q, s);
+      inst.setMatrixAt(i, m);
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    S.add(inst);
+  }
+
+  /* ---------------- runtime ---------------- */
+  update(dt, time, camera) {
+    this.time = time;
+    const t = time;
+
+    for (const f of this.fixtures) {
+      let v = 1;
+      if (f.mode === 'steady') {
+        v = 0.94 + Math.sin(t * 1.7 + f.seed) * 0.035 + Math.sin(t * 7.1 + f.seed * 2) * 0.012;
+      } else if (f.mode === 'flicker') {
+        const a = Math.sin(t * 9.3 + f.seed) * Math.sin(t * 3.7 + f.seed * 3.1);
+        const b = Math.sin(t * 23.7 + f.seed * 7.7);
+        v = a > 0.42 ? 1 : (b > 0.5 ? 0.55 : 0.12);
+        if (Math.sin(t * 0.31 + f.seed) > 0.86) v = 0.08;
+      } else if (f.mode === 'dying') {
+        const gate = Math.sin(t * 0.7 + f.seed);
+        v = gate > 0.15 ? (Math.sin(t * 31 + f.seed) > 0.2 ? 0.85 : 0.18) : 0.05;
+      }
+      v = Math.max(0.02, v);
+      f.intensity = v;
+      if (f.light) f.light.intensity = 26 * v;
+      f.tubeMat.color.copy(f.color).multiplyScalar(0.25 + v * 0.95);
+      f.glow.material.opacity = 0.16 + v * 0.42;
+      if (f.pool) f.pool.material.opacity = 0.08 + v * 0.22;
+    }
+
+    // emergency exit flicker
+    if (this.exitLight) {
+      const v = 0.72 + Math.sin(t * 2.2) * 0.08 + (Math.sin(t * 13.1) > 0.92 ? -0.5 : 0);
+      this.exitLight.intensity = 9 * v;
+    }
+
+    for (const a of this.anims) {
+      if (a.kind === 'light') a.light.intensity = 1.5 * (0.4 + Math.abs(Math.sin(t * 2.1 + a.seed)) * 0.6);
+    }
+
+    // dust drift
+    if (this.dust) {
+      const arr = this.dust.geometry.attributes.position.array;
+      const n = this.dustSeeds.length;
+      for (let i = 0; i < n; i++) {
+        const s = this.dustSeeds[i];
+        arr[i * 3] += Math.sin(t * 0.25 + s * 9) * 0.0016;
+        arr[i * 3 + 1] += (0.0022 + s * 0.003) * (0.4 + Math.sin(t * 0.6 + s * 5) * 0.6) * dt * 30;
+        arr[i * 3 + 2] += Math.cos(t * 0.2 + s * 7) * 0.0014;
+        if (arr[i * 3 + 1] > 3.4) arr[i * 3 + 1] = 0.2;
+      }
+      this.dust.geometry.attributes.position.needsUpdate = true;
+    }
+  }
+
+  /** nearest fixture light intensity for ambience */
+  averageLight() {
+    if (!this.fixtures.length) return 1;
+    let s = 0;
+    for (const f of this.fixtures) s += f.intensity;
+    return s / this.fixtures.length;
+  }
 }

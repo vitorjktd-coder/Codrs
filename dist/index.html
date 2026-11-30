@@ -1,239 +1,200 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#07090a" />
-  <meta name="description" content="The Red Hour — a close-quarters martial arts survival game. Wing Chun and Karate. Six waves. One hallway." />
-  <title>THE RED HOUR</title>
-  <link rel="preload" href="./fonts/bebas.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="preload" href="./fonts/barlow-500.woff2" as="font" type="font/woff2" crossorigin />
-  <script type="module" crossorigin src="./assets/index-EmT8Phui.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-ykRSEPhv.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#08090a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>RED CORRIDOR — A Hand-to-Hand Survival Film</title>
+  <script type="module" crossorigin src="./assets/index-DzXnDGTK.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CBQN-ejG.css">
 </head>
 <body>
   <div id="app">
-    <canvas id="game" aria-label="The Red Hour game"></canvas>
-
-    <!-- screen-space effects -->
-    <div id="fx-screen" aria-hidden="true">
-      <div id="fx-vignette"></div>
-      <div id="fx-speed"></div>
-      <div id="fx-flash"></div>
-      <div id="fx-damage"></div>
-      <div id="fx-grain"></div>
-      <div id="fx-letterbox"><span class="lb-top"></span><span class="lb-bot"></span></div>
-    </div>
-
-    <!-- gameplay HUD -->
-    <div id="hud" class="hidden">
-      <div class="hud-left">
-        <div class="id-row">
-          <span class="style-tag" id="hud-style">WING CHUN</span>
-          <span class="name-tag" id="hud-name">LIN WEI</span>
-        </div>
-        <div class="bar hp-bar" id="hp-bar"><i id="hp-fill"></i><b id="hp-chip"></b><span class="bar-ticks"></span></div>
-        <div class="bar-row">
-          <span class="bar-label">FLOW</span>
-          <div class="bar flow-bar" id="flow-bar"><i id="flow-fill"></i></div>
-          <span class="bar-label flow-ready" id="flow-ready">READY</span>
-        </div>
-      </div>
-
-      <div class="hud-center">
-        <div class="wave-block">
-          <span class="wave-kicker">WAVE</span>
-          <span class="wave-number" id="wave-num">01</span>
-          <span class="wave-total">/ 06</span>
-        </div>
-        <div class="hostile-block"><span>HOSTILES</span><b id="hostile-num">04</b></div>
-      </div>
-
-      <div class="hud-right">
-        <div class="score-kicker">SCORE</div>
-        <div class="score-num" id="score">000000</div>
-        <div class="rank-badge" id="rank-badge"><span>RANK</span><b>—</b></div>
-      </div>
-
-      <div id="combo" class="hidden">
-        <div class="combo-line"><b id="combo-num">0</b><span>HIT</span></div>
-        <div class="combo-meta"><i id="combo-meter"></i><em id="combo-tag">FLOW</em></div>
-      </div>
-
-      <div id="execute-prompt" class="hidden">
-        <span class="key">F</span>
-        <span class="prompt-text">EXECUTE</span>
-        <span class="prompt-sub">FINISH THEM</span>
-      </div>
-
-      <div id="wave-banner" class="hidden">
-        <div class="banner-rule"></div>
-        <div class="banner-kicker" id="banner-kicker">WAVE 01</div>
-        <div class="banner-title" id="banner-title">THE CORRIDOR</div>
-        <div class="banner-sub" id="banner-sub">FOUR HOSTILES INBOUND</div>
-        <div class="banner-rule"></div>
-      </div>
-
-      <div id="toast" class="hidden"></div>
-
-      <div id="desktop-hints">
-        <span><b>WASD</b> MOVE</span>
-        <span><b>J</b> STRIKE</span>
-        <span><b>K</b> HEAVY</span>
-        <span><b>L</b> BLOCK</span>
-        <span><b>SPACE</b> DODGE</span>
-        <span><b>Q</b> FLOW</span>
-        <span><b>F</b> EXECUTE</span>
-      </div>
-    </div>
-
-    <!-- touch controls -->
-    <div id="touch-ui" class="hidden">
-      <div id="stick-zone">
-        <div id="stick-base"><div id="stick-knob"></div></div>
-      </div>
-      <div id="action-cluster">
-        <button class="tbtn tbtn-flow" data-act="special"><span>FLOW</span></button>
-        <button class="tbtn tbtn-block" data-act="block"><span>BLOCK</span></button>
-        <button class="tbtn tbtn-heavy" data-act="heavy"><span>HEAVY</span></button>
-        <button class="tbtn tbtn-dodge" data-act="dodge"><span>DODGE</span></button>
-        <button class="tbtn tbtn-light" data-act="light"><span>STRIKE</span></button>
-        <button class="tbtn tbtn-exec" data-act="execute"><span>FINISH</span></button>
-      </div>
-    </div>
-
-    <!-- title / character select -->
-    <section id="menu" class="screen">
-      <div class="menu-shade"></div>
-      <div class="menu-top">
-        <div class="brand"><span class="brand-mark">紅</span><span>OMG ORIGINAL</span></div>
-        <div class="menu-top-right"><span>HEADPHONES RECOMMENDED</span><span class="dot"></span><span>v1.0</span></div>
-      </div>
-
-      <div class="menu-main">
-        <div class="title-block">
-          <p class="eyebrow"><span></span>A CLOSE-QUARTERS COMBAT FILM</p>
-          <h1 class="game-title">THE<br /><em>RED</em><br />HOUR</h1>
-          <p class="cjk">紅 時</p>
-          <p class="tagline">Six waves. One hallway. No way out.</p>
-          <div class="title-meta">
-            <div><b>01</b><span>HALLWAY</span></div>
-            <div><b>02</b><span>DISCIPLINES</span></div>
-            <div><b>10</b><span>MAX HOSTILES</span></div>
-          </div>
-        </div>
-
-        <div class="select-block">
-          <div class="select-head"><span>CHOOSE YOUR FIGHTER</span><span class="count">02</span></div>
-          <div class="fighter-cards">
-            <button class="fighter-card selected" data-char="lin" aria-pressed="true">
-              <span class="card-glow"></span>
-              <span class="card-index">01</span>
-              <span class="card-style">WING CHUN</span>
-              <span class="card-name">LIN WEI</span>
-              <span class="card-line">“Close the distance. Never let them breathe.”</span>
-              <span class="card-stats">
-                <span><i style="--v:86%"></i><em>SPEED</em></span>
-                <span><i style="--v:62%"></i><em>POWER</em></span>
-                <span><i style="--v:38%"></i><em>REACH</em></span>
-              </span>
-              <span class="card-moves">CHAIN PUNCH · PALM · LOW SWEEP</span>
-            </button>
-            <button class="fighter-card kenji" data-char="kenji" aria-pressed="false">
-              <span class="card-glow"></span>
-              <span class="card-index">02</span>
-              <span class="card-style">KARATE</span>
-              <span class="card-name">KENJI SATO</span>
-              <span class="card-line">“One strike is enough. Make it count.”</span>
-              <span class="card-stats">
-                <span><i style="--v:54%"></i><em>SPEED</em></span>
-                <span><i style="--v:92%"></i><em>POWER</em></span>
-                <span><i style="--v:78%"></i><em>REACH</em></span>
-              </span>
-              <span class="card-moves">REVERSE PUNCH · MAWASHI GERI · AXE KICK</span>
-            </button>
-          </div>
-
-          <button id="start-btn">
-            <span class="start-label">ENTER THE HALLWAY</span>
-            <span class="start-arrow">→</span>
-          </button>
-          <p class="menu-note">SURVIVE SIX WAVES · UNARMED &amp; MACHETE · KEYBOARD OR TOUCH</p>
-        </div>
-      </div>
-
-      <div class="menu-bottom">
-        <div class="menu-controls">
-          <span><b>WASD</b> MOVE</span>
-          <span><b>J</b> STRIKE</span>
-          <span><b>K</b> HEAVY</span>
-          <span><b>L</b> BLOCK</span>
-          <span><b>SPACE</b> DODGE</span>
-          <span><b>Q</b> FLOW</span>
-        </div>
-        <div class="menu-credit">INSPIRED BY THE HALLWAY FILMS OF THE 2010s</div>
-      </div>
-    </section>
-
-    <!-- pause -->
-    <section id="pause" class="screen modal hidden">
-      <div class="modal-card">
-        <p class="modal-kicker">INTERMISSION</p>
-        <h2>PAUSED</h2>
-        <div class="modal-actions">
-          <button id="resume-btn" class="solid">RESUME</button>
-          <button id="restart-btn" class="ghost">RESTART RUN</button>
-          <button id="quit-btn" class="ghost">TITLE SCREEN</button>
-        </div>
-        <div class="settings-row">
-          <button id="mute-btn" class="toggle">SOUND: ON</button>
-          <button id="quality-btn" class="toggle">QUALITY: HIGH</button>
-        </div>
-        <div class="pause-controls">
-          <span><b>J</b> STRIKE</span><span><b>K</b> HEAVY</span><span><b>L</b> BLOCK</span><span><b>SPACE</b> DODGE</span><span><b>Q</b> FLOW</span><span><b>F</b> EXECUTE</span><span><b>ESC</b> PAUSE</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- game over -->
-    <section id="gameover" class="screen modal hidden">
-      <div class="modal-card end-card">
-        <p class="modal-kicker red">THE HALLWAY KEEPS ITS DEAD</p>
-        <h2>YOU DIED</h2>
-        <div class="end-stats" id="death-stats"></div>
-        <div class="modal-actions">
-          <button id="retry-btn" class="solid">RISE AGAIN</button>
-          <button id="death-title-btn" class="ghost">TITLE SCREEN</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- victory -->
-    <section id="victory" class="screen modal hidden">
-      <div class="modal-card end-card">
-        <p class="modal-kicker">SIX WAVES CLEARED</p>
-        <h2 class="victory-title">THE HALLWAY<br /><em>IS QUIET</em></h2>
-        <div class="end-stats" id="victory-stats"></div>
-        <div class="rank-plate"><span>FINAL RANK</span><b id="final-rank">S</b></div>
-        <div class="modal-actions">
-          <button id="again-btn" class="solid">RUN IT AGAIN</button>
-          <button id="victory-title-btn" class="ghost">TITLE SCREEN</button>
-        </div>
-      </div>
-    </section>
-
-    <div id="loading">
-      <div class="loader-inner">
-        <span class="loader-mark">紅</span>
-        <span class="loader-text">THE RED HOUR</span>
-        <span class="loader-bar"><i></i></span>
-        <span class="loader-sub">LIGHTING THE CORRIDOR</span>
-      </div>
-    </div>
-
-    <div id="rotate-hint" class="hidden">ROTATE YOUR DEVICE · THE HALLWAY IS WIDE</div>
-    <div id="fatal" class="hidden"></div>
+    <canvas id="scene" aria-label="Red Corridor game view"></canvas>
   </div>
+
+  <!-- cinematic screen treatment -->
+  <div class="grain" aria-hidden="true"></div>
+  <div class="vignette" aria-hidden="true"></div>
+  <div id="speedlines" class="speedlines" aria-hidden="true"></div>
+  <div id="flash" class="flash" aria-hidden="true"></div>
+  <div id="slashfx" class="slashfx" aria-hidden="true"></div>
+  <div id="dmgvig" class="dmgvig" aria-hidden="true"></div>
+  <div class="bars" aria-hidden="true"><i></i><i></i></div>
+
+  <!-- ============ TITLE / CHARACTER SELECT ============ -->
+  <section id="title" class="screen title-screen">
+    <div class="title-top">
+      <div class="kicker"><span class="red-dot"></span> KOWLOON · 03:14 AM · NO SIGNAL</div>
+      <h1 class="logo">RED<span>CORRIDOR</span></h1>
+      <div class="tagline">NO WAY OUT. ONLY THROUGH.</div>
+    </div>
+
+    <div class="select-wrap">
+      <div class="char-card" data-char="wingchun" role="button" tabindex="0" aria-label="Select Lin, Wing Chun fighter">
+        <div class="card-index">01</div>
+        <div class="card-body">
+          <div class="card-style">WING CHUN</div>
+          <h2>LIN<span>「連」</span></h2>
+          <p class="card-desc">Chain punches. Trapping hands. A storm that never stops moving.</p>
+          <div class="stats">
+            <div><label>SPEED</label><i><b style="width:92%"></b></i></div>
+            <div><label>POWER</label><i><b style="width:64%"></b></i></div>
+            <div><label>REACH</label><i><b style="width:58%"></b></i></div>
+          </div>
+          <div class="card-move">SIGNATURE — <em>THE CHAIN</em></div>
+        </div>
+        <div class="card-check">SELECTED</div>
+      </div>
+
+      <div class="char-card" data-char="karate" role="button" tabindex="0" aria-label="Select Kenta, Karate fighter">
+        <div class="card-index">02</div>
+        <div class="card-body">
+          <div class="card-style">KYOKUSHIN KARATE</div>
+          <h2>KENTA<span>「健太」</span></h2>
+          <p class="card-desc">One strike ends the argument. Iron shins, iron will, no retreat.</p>
+          <div class="stats">
+            <div><label>SPEED</label><i><b style="width:68%"></b></i></div>
+            <div><label>POWER</label><i><b style="width:94%"></b></i></div>
+            <div><label>REACH</label><i><b style="width:72%"></b></i></div>
+          </div>
+          <div class="card-move">SIGNATURE — <em>THE HAMMER</em></div>
+        </div>
+        <div class="card-check">SELECTED</div>
+      </div>
+    </div>
+
+    <div class="title-bottom">
+      <div class="controls-mini">
+        <span><kbd>WASD</kbd> MOVE</span>
+        <span><kbd>J</kbd> STRIKE</span>
+        <span><kbd>K</kbd> HEAVY</span>
+        <span><kbd>SPACE</kbd> GUARD</span>
+        <span><kbd>SHIFT</kbd> DODGE</span>
+        <span><kbd>F</kbd> FURY</span>
+      </div>
+      <button id="startBtn" class="start-btn" aria-label="Start">START</button>
+      <div class="title-foot">
+        <span>3 WAVES · 19 ENEMIES · ONE HALLWAY</span>
+        <span>HEADPHONES RECOMMENDED</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ HUD ============ -->
+  <section id="hud" class="hud hidden">
+    <div class="hud-top">
+      <div class="player-panel">
+        <div class="portrait" id="hudPortrait"><span id="hudInitial">L</span></div>
+        <div class="player-bars">
+          <div class="player-name"><b id="hudName">LIN</b><span id="hudStyle">WING CHUN</span></div>
+          <div class="bar hp"><i id="hpFill"></i><u id="hpGhost"></u><em id="hpText">120</em></div>
+          <div class="bar focus"><i id="focusFill"></i><span class="focus-label">FURY</span></div>
+        </div>
+      </div>
+
+      <div class="wave-panel">
+        <div class="wave-label">WAVE</div>
+        <div class="wave-num"><b id="waveNow">1</b><span>/ 3</span></div>
+        <div class="enemy-count"><i class="red-dot"></i><b id="enemyLeft">3</b> LEFT</div>
+      </div>
+
+      <div class="score-panel">
+        <div class="score-label">SCORE</div>
+        <div class="score" id="score">0</div>
+        <div class="style-rank" id="styleRank">—</div>
+      </div>
+    </div>
+
+    <div class="combo-wrap" id="comboWrap">
+      <div class="combo-num" id="comboNum">0</div>
+      <div class="combo-label">HIT COMBO</div>
+      <div class="combo-line"><i id="comboFill"></i></div>
+    </div>
+
+    <div class="wave-banner" id="waveBanner">
+      <div class="wb-small" id="wbSmall">WAVE 1</div>
+      <div class="wb-big" id="wbBig">THEY'RE COMING</div>
+      <div class="wb-sub" id="wbSub">3 HOSTILES</div>
+    </div>
+
+    <div class="hint" id="hint">
+      <span class="desk-hint"><kbd>J</kbd> STRIKE · <kbd>K</kbd> HEAVY · <kbd>SPACE</kbd> HOLD TO GUARD · <kbd>SHIFT</kbd> DODGE</span>
+      <span class="touch-hint">TAP <b>拳</b> TO STRIKE · HOLD <b>格</b> TO GUARD · <b>闪</b> TO DODGE</span>
+    </div>
+
+    <div class="target-tag" id="targetTag"><span></span></div>
+
+    <button id="pauseBtn" class="icon-btn pause-btn" aria-label="Pause">II</button>
+    <button id="muteBtn" class="icon-btn mute-btn" aria-label="Mute audio">♪</button>
+  </section>
+
+  <!-- ============ TOUCH CONTROLS ============ -->
+  <div id="touch" class="touch-controls hidden">
+    <div class="stick-zone" id="stickZone">
+      <div class="stick-ring"><i></i></div>
+      <div class="stick-knob" id="stickKnob"></div>
+      <div class="stick-label">MOVE</div>
+    </div>
+    <div class="action-cluster">
+      <button class="act act-fury" data-action="focus" aria-label="Fury"><b>怒</b><span>FURY</span></button>
+      <button class="act act-dodge" data-action="dodge" aria-label="Dodge"><b>闪</b><span>DODGE</span></button>
+      <button class="act act-block" data-action="block" aria-label="Guard"><b>格</b><span>GUARD</span></button>
+      <button class="act act-kick" data-action="heavy" aria-label="Heavy attack"><b>踢</b><span>HEAVY</span></button>
+      <button class="act act-punch" data-action="light" aria-label="Strike"><b>拳</b><span>STRIKE</span></button>
+    </div>
+  </div>
+
+  <!-- ============ PAUSE ============ -->
+  <section id="pause" class="screen modal-screen hidden">
+    <div class="modal">
+      <div class="modal-kicker">TAKE A BREATH</div>
+      <h2>PAUSED</h2>
+      <div class="pause-stats">
+        <div><span>WAVE</span><b id="pauseWave">1 / 3</b></div>
+        <div><span>SCORE</span><b id="pauseScore">0</b></div>
+        <div><span>BEST COMBO</span><b id="pauseCombo">0</b></div>
+      </div>
+      <button id="resumeBtn" class="start-btn small">RESUME</button>
+      <button id="quitBtn" class="ghost-btn">ABANDON RUN</button>
+    </div>
+  </section>
+
+  <!-- ============ GAME OVER ============ -->
+  <section id="gameover" class="screen modal-screen hidden">
+    <div class="modal death">
+      <div class="modal-kicker">THE CORRIDOR KEEPS ITS DEAD</div>
+      <h2>YOU FELL</h2>
+      <div class="pause-stats">
+        <div><span>WAVE</span><b id="deadWave">1 / 3</b></div>
+        <div><span>SCORE</span><b id="deadScore">0</b></div>
+        <div><span>BEST COMBO</span><b id="deadCombo">0</b></div>
+      </div>
+      <button id="retryBtn" class="start-btn small">RISE AGAIN</button>
+      <button id="deadQuitBtn" class="ghost-btn">CHANGE FIGHTER</button>
+    </div>
+  </section>
+
+  <!-- ============ VICTORY ============ -->
+  <section id="victory" class="screen modal-screen hidden">
+    <div class="modal win">
+      <div class="modal-kicker">DAWN IS TWO HOURS AWAY</div>
+      <h2>THE CORRIDOR IS QUIET</h2>
+      <p class="win-copy">Nineteen bodies. One hallway. You are still standing.</p>
+      <div class="pause-stats">
+        <div><span>SCORE</span><b id="winScore">0</b></div>
+        <div><span>BEST COMBO</span><b id="winCombo">0</b></div>
+        <div><span>STYLE</span><b id="winRank">—</b></div>
+      </div>
+      <button id="againBtn" class="start-btn small">RUN IT AGAIN</button>
+      <button id="winQuitBtn" class="ghost-btn">CHANGE FIGHTER</button>
+    </div>
+  </section>
+
+  <div id="fps" class="fps hidden">60</div>
+  <div id="loading" class="loading"><span>BUILDING THE CORRIDOR</span><i></i></div>
 
 </body>
 </html>

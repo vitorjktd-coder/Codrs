@@ -1,772 +1,733 @@
-import {
-  THREE, addPart, mergePart, capsule, sphere, box, cyl, loft, paint,
-  TAU, clamp, lerp, damp, dampAngle, smoothstep, seeded, pick, rand,
-} from './lib.js'
-import { STANCES, BLOCK_POSE, DODGE_POSE, DEATH_POSE, MOVES } from './poses.js'
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
-const JOINTS = ['hips', 'spine', 'chest', 'head', 'shoulderL', 'shoulderR', 'elbowL', 'elbowR', 'handL', 'handR', 'hipL', 'hipR', 'kneeL', 'kneeR', 'footL', 'footR']
+/* ============================================================
+   Procedural fighters: low-cost anatomical rigs, layered
+   clothing, hand-built faces and a keyframed pose system.
+   Character local forward is +Z. Root sits on the floor.
+   ============================================================ */
 
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const damp = (current, target, lambda, dt) => current + (target - current) * (1 - Math.exp(-lambda * dt));
+
+const geoCache = new Map();
+function cacheGeo(key, make) {
+  let g = geoCache.get(key);
+  if (!g) { g = make(); geoCache.set(key, g); }
+  return g;
+}
+const capsuleGeo = (r, len) => cacheGeo(`cap${r}-${len}`, () => new THREE.CapsuleGeometry(r, len, 4, 10));
+const sphereGeo = () => cacheGeo('sphere', () => new THREE.SphereGeometry(1, 14, 10));
+const lowSphereGeo = () => cacheGeo('sphereLow', () => new THREE.SphereGeometry(1, 10, 7));
+const boxGeo = () => cacheGeo('box', () => new THREE.BoxGeometry(1, 1, 1));
+const roundBoxGeo = (w, h, d, r) => cacheGeo(`rb${w}-${h}-${d}-${r}`, () => new RoundedBoxGeometry(w, h, d, 2, r));
+const cylGeo = (rt, rb, h, seg = 10) => cacheGeo(`cyl${rt}-${rb}-${h}-${seg}`, () => new THREE.CylinderGeometry(rt, rb, h, seg));
+const coneGeo = () => cacheGeo('cone', () => new THREE.ConeGeometry(1, 1, 6));
+
+const torsoGeo = cacheGeo('torso', () => {
+  const pts = [
+    [0.112, -0.30], [0.128, -0.27], [0.132, -0.22], [0.137, -0.15],
+    [0.148, -0.07], [0.162, 0.01], [0.174, 0.09], [0.174, 0.14],
+    [0.163, 0.19], [0.140, 0.235], [0.104, 0.262], [0.060, 0.272],
+  ].map(([r, y]) => new THREE.Vector2(r, y));
+  const g = new THREE.LatheGeometry(pts, 14);
+  g.scale(1, 1, 0.72);
+  return g;
+});
+
+const pelvisGeo = cacheGeo('pelvis', () => {
+  const g = new THREE.SphereGeometry(1, 12, 8);
+  g.scale(0.155, 0.112, 0.114);
+  return g;
+});
+
+/* ---- shared face bits ---- */
+const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: 0xd8d2c6 });
+const irisMat = new THREE.MeshBasicMaterial({ color: 0x1a1512 });
+const mouthMat = new THREE.MeshBasicMaterial({ color: 0x4a2a26 });
+
+function addMesh(parent, geo, mat, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z);
+  m.scale.set(sx, sy, sz);
+  m.rotation.set(rx, ry, rz);
+  m.castShadow = false;
+  m.receiveShadow = false;
+  parent.add(m);
+  return m;
+}
+
+/* ============================================================
+   Pose library
+   ============================================================ */
+const D = (d) => d * Math.PI / 180;
+
+const GUARD = {
+  hips: [0, 0, 0], spine: [0.04, -0.1, 0], chest: [0.02, -0.06, 0], neck: [0, 0.04, 0], head: [0, 0.06, 0],
+  shoulderL: [D(-24), D(-10), D(10)], elbowL: [D(-114), 0, D(4)], wristL: [D(4), 0, D(-6)],
+  shoulderR: [D(-28), D(10), D(-12)], elbowR: [D(-112), 0, D(-4)], wristR: [D(2), 0, D(6)],
+  hipL: [D(-8), 0, D(5)], kneeL: [D(14), 0, 0], ankleL: [D(-6), 0, 0],
+  hipR: [D(7), 0, D(-5)], kneeR: [D(11), 0, 0], ankleR: [D(-4), 0, 0],
+};
+
+const IDLE = {
+  ...GUARD,
+  spine: [0.02, -0.04, 0], chest: [0.01, -0.02, 0],
+  shoulderL: [D(-20), D(-8), D(12)], elbowL: [D(-52), 0, D(2)],
+  shoulderR: [D(-12), D(8), D(-14)], elbowR: [D(-32), 0, D(-2)],
+};
+
+const pose = (over) => ({ ...GUARD, ...over });
+
+const ATTACK_POSES = {
+  chainR: [
+    { t: 0, p: GUARD },
+    { t: 0.2, p: pose({ spine: [0.02, -0.22, 0], chest: [0.01, -0.16, 0], shoulderR: [D(-46), D(10), D(-30)], elbowR: [D(-112), 0, 0] }) },
+    { t: 0.42, p: pose({ spine: [0.06, D(24), 0], chest: [0.03, D(18), 0], shoulderR: [D(-86), D(2), D(-6)], elbowR: [D(-4), 0, 0], wristR: [0, 0, 0], shoulderL: [D(-58), D(-10), D(26)], elbowL: [D(-108), 0, 0], hipL: [D(-14), 0, D(5)], kneeL: [D(20), 0, 0] }) },
+    { t: 0.64, p: pose({ spine: [0.06, D(20), 0], chest: [0.03, D(16), 0], shoulderR: [D(-86), D(2), D(-6)], elbowR: [D(-10), 0, 0], shoulderL: [D(-56), D(-10), D(26)], elbowL: [D(-104), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  chainL: [
+    { t: 0, p: GUARD },
+    { t: 0.2, p: pose({ spine: [0.02, D(20), 0], chest: [0.01, D(14), 0], shoulderL: [D(-46), D(-10), D(30)], elbowL: [D(-112), 0, 0] }) },
+    { t: 0.42, p: pose({ spine: [0.06, D(-24), 0], chest: [0.03, D(-18), 0], shoulderL: [D(-86), D(-2), D(6)], elbowL: [D(-4), 0, 0], wristL: [0, 0, 0], shoulderR: [D(-58), D(10), D(-26)], elbowR: [D(-108), 0, 0], hipR: [D(-14), 0, D(-5)], kneeR: [D(20), 0, 0] }) },
+    { t: 0.64, p: pose({ spine: [0.06, D(-20), 0], chest: [0.03, D(-16), 0], shoulderL: [D(-86), D(-2), D(6)], elbowL: [D(-10), 0, 0], shoulderR: [D(-56), D(10), D(-26)], elbowR: [D(-104), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  palm: [
+    { t: 0, p: GUARD },
+    { t: 0.24, p: pose({ spine: [-0.08, 0, 0], shoulderL: [D(-30), D(-4), D(18)], elbowL: [D(-126), 0, 0], shoulderR: [D(-30), D(4), D(-18)], elbowR: [D(-126), 0, 0] }) },
+    { t: 0.45, p: pose({ spine: [D(16), 0, 0], chest: [D(10), 0, 0], shoulderL: [D(-88), D(-8), D(4)], elbowL: [D(-14), 0, 0], wristL: [D(-20), 0, 0], shoulderR: [D(-88), D(8), D(-4)], elbowR: [D(-14), 0, 0], wristR: [D(-20), 0, 0], hipL: [D(-20), 0, D(5)], kneeL: [D(24), 0, 0], hipR: [D(14), 0, D(-5)], kneeR: [D(8), 0, 0] }) },
+    { t: 0.68, p: pose({ spine: [D(14), 0, 0], chest: [D(8), 0, 0], shoulderL: [D(-86), D(-8), D(4)], elbowL: [D(-20), 0, 0], shoulderR: [D(-86), D(8), D(-4)], elbowR: [D(-20), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  lowKick: [
+    { t: 0, p: GUARD },
+    { t: 0.22, p: pose({ spine: [D(-6), D(-8), 0], hipR: [D(-30), 0, D(-8)], kneeR: [D(62), 0, 0] }) },
+    { t: 0.44, p: pose({ spine: [D(-16), D(-16), 0], chest: [D(-6), D(-10), 0], hipR: [D(-62), 0, D(-14)], kneeR: [D(4), 0, 0], ankleR: [D(-16), 0, 0], hipL: [D(-6), 0, D(5)], kneeL: [D(24), 0, 0], shoulderL: [D(-40), D(-12), D(30)], elbowL: [D(-80), 0, 0], shoulderR: [D(-38), D(12), D(-30)], elbowR: [D(-76), 0, 0] }) },
+    { t: 0.66, p: pose({ spine: [D(-12), D(-12), 0], hipR: [D(-58), 0, D(-12)], kneeR: [D(16), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  gyaku: [
+    { t: 0, p: GUARD },
+    { t: 0.24, p: pose({ spine: [0, D(-24), 0], chest: [0, D(-16), 0], shoulderR: [D(-34), D(12), D(-34)], elbowR: [D(-120), 0, 0], shoulderL: [D(-40), D(-10), D(26)], elbowL: [D(-100), 0, 0] }) },
+    { t: 0.47, p: pose({ spine: [D(8), D(38), 0], chest: [D(4), D(26), 0], shoulderR: [D(-88), 0, D(-4)], elbowR: [0, 0, 0], wristR: [0, 0, 0], shoulderL: [D(36), D(18), D(42)], elbowL: [D(-126), 0, 0], hipL: [D(-22), 0, D(5)], kneeL: [D(30), 0, 0], hipR: [D(16), 0, D(-5)], kneeR: [D(8), 0, 0] }) },
+    { t: 0.7, p: pose({ spine: [D(6), D(34), 0], chest: [D(3), D(22), 0], shoulderR: [D(-86), 0, D(-4)], elbowR: [D(-6), 0, 0], shoulderL: [D(34), D(18), D(42)], elbowL: [D(-122), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  kizami: [
+    { t: 0, p: GUARD },
+    { t: 0.18, p: pose({ spine: [0, D(16), 0], shoulderL: [D(-40), D(-8), D(24)], elbowL: [D(-100), 0, 0] }) },
+    { t: 0.4, p: pose({ spine: [D(4), D(-20), 0], chest: [D(2), D(-14), 0], shoulderL: [D(-84), D(-4), D(8)], elbowL: [D(-6), 0, 0], shoulderR: [D(-58), D(10), D(-26)], elbowR: [D(-106), 0, 0], hipR: [D(-10), 0, D(-5)], kneeR: [D(18), 0, 0] }) },
+    { t: 0.62, p: pose({ spine: [D(4), D(-16), 0], shoulderL: [D(-82), D(-4), D(8)], elbowL: [D(-12), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  shuto: [
+    { t: 0, p: GUARD },
+    { t: 0.22, p: pose({ spine: [0, D(-18), 0], shoulderR: [D(-118), D(20), D(-46)], elbowR: [D(-84), 0, 0], wristR: [D(20), 0, D(-30)] }) },
+    { t: 0.44, p: pose({ spine: [D(6), D(34), 0], chest: [D(2), D(22), 0], shoulderR: [D(-76), D(2), D(18)], elbowR: [D(-18), 0, 0], wristR: [0, D(30), D(40)], shoulderL: [D(-46), D(-10), D(28)], elbowL: [D(-100), 0, 0], hipL: [D(-18), 0, D(5)], kneeL: [D(26), 0, 0] }) },
+    { t: 0.68, p: pose({ spine: [D(4), D(30), 0], shoulderR: [D(-74), D(2), D(16)], elbowR: [D(-26), 0, 0], wristR: [0, D(30), D(40)] }) },
+    { t: 1, p: GUARD },
+  ],
+  mawashi: [
+    { t: 0, p: GUARD },
+    { t: 0.24, p: pose({ spine: [D(-8), D(-24), 0], chest: [D(-4), D(-16), 0], hipR: [D(-46), 0, D(-42)], kneeR: [D(78), 0, 0], hipL: [0, 0, D(8)], kneeL: [D(16), 0, 0] }) },
+    { t: 0.46, p: pose({ spine: [D(-24), D(-38), 0], chest: [D(-10), D(-24), 0], hipR: [D(-86), 0, D(-58)], kneeR: [D(6), 0, 0], ankleR: [D(-10), 0, D(-20)], hipL: [D(6), 0, D(10)], kneeL: [D(30), 0, 0], shoulderL: [D(-26), D(-18), D(50)], elbowL: [D(-58), 0, 0], shoulderR: [D(-20), D(20), D(-54)], elbowR: [D(-52), 0, 0] }) },
+    { t: 0.68, p: pose({ spine: [D(-20), D(-32), 0], hipR: [D(-82), 0, D(-52)], kneeR: [D(16), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  enemyPunchR: [
+    { t: 0, p: GUARD },
+    { t: 0.3, p: pose({ spine: [0, -0.22, 0], shoulderR: [D(-36), D(10), D(-32)], elbowR: [D(-110), 0, 0] }) },
+    { t: 0.52, p: pose({ spine: [D(8), D(22), 0], chest: [D(4), D(16), 0], shoulderR: [D(-84), 0, D(-8)], elbowR: [D(-8), 0, 0], shoulderL: [D(-54), D(-8), D(24)], elbowL: [D(-100), 0, 0], hipL: [D(-12), 0, D(5)], kneeL: [D(20), 0, 0] }) },
+    { t: 0.72, p: pose({ spine: [D(6), D(18), 0], shoulderR: [D(-80), 0, D(-8)], elbowR: [D(-16), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  enemySlash: [
+    { t: 0, p: GUARD },
+    { t: 0.34, p: pose({ spine: [D(-4), D(-40), 0], chest: [D(-2), D(-24), 0], shoulderR: [D(-132), D(24), D(-30)], elbowR: [D(-60), 0, 0], wristR: [D(-20), 0, D(-10)], shoulderL: [D(-30), D(-10), D(34)], elbowL: [D(-70), 0, 0], hipL: [D(-10), 0, D(5)], kneeL: [D(24), 0, 0] }) },
+    { t: 0.52, p: pose({ spine: [D(14), D(46), 0], chest: [D(6), D(30), 0], shoulderR: [D(-64), D(-6), D(30)], elbowR: [D(-20), 0, 0], wristR: [D(16), 0, D(24)], shoulderL: [D(-48), D(-10), D(28)], elbowL: [D(-96), 0, 0], hipL: [D(-22), 0, D(5)], kneeL: [D(30), 0, 0], hipR: [D(18), 0, D(-5)], kneeR: [D(8), 0, 0] }) },
+    { t: 0.72, p: pose({ spine: [D(10), D(40), 0], chest: [D(4), D(26), 0], shoulderR: [D(-58), D(-6), D(34)], elbowR: [D(-28), 0, 0], wristR: [D(16), 0, D(24)] }) },
+    { t: 1, p: GUARD },
+  ],
+  enemyHeavy: [
+    { t: 0, p: GUARD },
+    { t: 0.38, p: pose({ spine: [D(-10), D(-30), 0], shoulderR: [D(-146), D(30), D(-44)], elbowR: [D(-72), 0, 0], shoulderL: [D(-40), D(-16), D(40)], elbowL: [D(-90), 0, 0] }) },
+    { t: 0.58, p: pose({ spine: [D(22), D(38), 0], chest: [D(8), D(24), 0], shoulderR: [D(-58), D(-10), D(36)], elbowR: [D(-12), 0, 0], wristR: [D(20), 0, D(26)], hipL: [D(-26), 0, D(5)], kneeL: [D(34), 0, 0], hipR: [D(20), 0, D(-5)], kneeR: [D(6), 0, 0] }) },
+    { t: 0.76, p: pose({ spine: [D(18), D(34), 0], shoulderR: [D(-54), D(-10), D(38)], elbowR: [D(-22), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  block: [
+    { t: 0, p: GUARD },
+    { t: 0.18, p: pose({ spine: [D(-6), 0, 0], chest: [D(-4), 0, 0], shoulderL: [D(-72), D(-16), D(40)], elbowL: [D(-118), 0, 0], wristL: [D(-14), 0, D(-18)], shoulderR: [D(-74), D(16), D(-40)], elbowR: [D(-116), 0, 0], wristR: [D(-14), 0, D(18)], hipL: [D(-10), 0, D(5)], kneeL: [D(24), 0, 0], hipR: [D(10), 0, D(-5)], kneeR: [D(20), 0, 0] }) },
+    { t: 1, p: pose({ spine: [D(-6), 0, 0], chest: [D(-4), 0, 0], shoulderL: [D(-72), D(-16), D(40)], elbowL: [D(-118), 0, 0], wristL: [D(-14), 0, D(-18)], shoulderR: [D(-74), D(16), D(-40)], elbowR: [D(-116), 0, 0], wristR: [D(-14), 0, D(18)], hipL: [D(-10), 0, D(5)], kneeL: [D(24), 0, 0], hipR: [D(10), 0, D(-5)], kneeR: [D(20), 0, 0] }) },
+  ],
+  dodge: [
+    { t: 0, p: GUARD },
+    { t: 0.25, p: pose({ spine: [D(26), 0, D(-8)], chest: [D(12), 0, 0], hips: [0, 0, D(6)], shoulderL: [D(-52), D(-14), D(34)], elbowL: [D(-92), 0, 0], shoulderR: [D(-56), D(14), D(-34)], elbowR: [D(-90), 0, 0], hipL: [D(-38), 0, D(5)], kneeL: [D(52), 0, 0], hipR: [D(28), 0, D(-5)], kneeR: [D(44), 0, 0] }) },
+    { t: 0.6, p: pose({ spine: [D(20), 0, D(-4)], shoulderL: [D(-50), D(-14), D(34)], elbowL: [D(-88), 0, 0], shoulderR: [D(-54), D(14), D(-34)], elbowR: [D(-86), 0, 0], hipL: [D(-28), 0, D(5)], kneeL: [D(40), 0, 0], hipR: [D(22), 0, D(-5)], kneeR: [D(34), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  hit: [
+    { t: 0, p: GUARD },
+    { t: 0.2, p: pose({ spine: [D(-18), D(-10), D(4)], chest: [D(-8), 0, 0], head: [D(-22), 0, D(-8)], shoulderL: [D(-30), D(-18), D(40)], elbowL: [D(-58), 0, 0], shoulderR: [D(-26), D(18), D(-44)], elbowR: [D(-52), 0, 0], hipL: [D(6), 0, D(5)], kneeL: [D(22), 0, 0], hipR: [D(-8), 0, D(-5)], kneeR: [D(26), 0, 0] }) },
+    { t: 0.5, p: pose({ spine: [D(-8), D(-4), 0], head: [D(-10), 0, D(-4)], shoulderL: [D(-40), D(-14), D(34)], elbowL: [D(-72), 0, 0], shoulderR: [D(-36), D(14), D(-38)], elbowR: [D(-68), 0, 0] }) },
+    { t: 1, p: GUARD },
+  ],
+  victory: [
+    { t: 0, p: GUARD },
+    { t: 0.35, p: pose({ spine: [D(-8), 0, 0], shoulderL: [D(-168), D(-10), D(10)], elbowL: [D(-24), 0, 0], shoulderR: [D(-168), D(10), D(-10)], elbowR: [D(-24), 0, 0], head: [D(-8), 0, 0] }) },
+    { t: 1, p: pose({ spine: [D(-8), 0, 0], shoulderL: [D(-168), D(-10), D(10)], elbowL: [D(-24), 0, 0], shoulderR: [D(-168), D(10), D(-10)], elbowR: [D(-24), 0, 0], head: [D(-8), 0, 0] }) },
+  ],
+};
+
+const POSE_KEYS = Object.keys(GUARD);
+
+function lerpPose(a, b, t) {
+  const out = {};
+  for (const k of POSE_KEYS) {
+    const av = a[k] || [0, 0, 0], bv = b[k] || [0, 0, 0];
+    out[k] = [av[0] + (bv[0] - av[0]) * t, av[1] + (bv[1] - av[1]) * t, av[2] + (bv[2] - av[2]) * t];
+  }
+  return out;
+}
+
+function sampleKeys(keys, t) {
+  t = clamp(t, 0, 1);
+  for (let i = 0; i < keys.length - 1; i++) {
+    const a = keys[i], b = keys[i + 1];
+    if (t <= b.t) {
+      const span = Math.max(0.0001, b.t - a.t);
+      const f = (t - a.t) / span;
+      const e = f * f * (3 - 2 * f);
+      return lerpPose(a.p, b.p, e);
+    }
+  }
+  return keys[keys.length - 1].p;
+}
+
+/* ============================================================
+   Materials & palette
+   ============================================================ */
 const PALETTES = {
   lin: {
-    skin: '#c98e66', skin2: '#b97a55', hair: '#171210', top: '#d9d2c0', top2: '#b9b2a0',
-    pants: '#222629', accent: '#2d9b98', shoe: '#161819', sole: '#8e8b80', wrap: '#cec6b2', eye: '#181310',
-    stance: 'wingchun', height: 0.985, female: true, build: 'slim', outfit: 'tank', hairStyle: 'bun', handsOpen: true,
+    skin: 0xc68b68, hair: 0x120e0d, top: 0x1b1c1f, top2: 0x101113, pants: 0x191a1d,
+    shoes: 0x0c0c0d, accent: 0xb3242a, wrap: 0xd6c9b2, sole: 0x0a0a0a,
   },
-  kenji: {
-    skin: '#b67c55', skin2: '#a36a47', hair: '#131110', top: '#26282b', top2: '#1a1c1e',
-    pants: '#1c1e21', accent: '#a3241d', shoe: '#141516', sole: '#5e5b52', wrap: '#d3cbb6', eye: '#17120f',
-    stance: 'karate', height: 1.045, female: false, build: 'athletic', outfit: 'gi', hairStyle: 'short', handsOpen: true,
+  kenta: {
+    skin: 0xc08a64, hair: 0x0e0c0b, top: 0xd9d2c2, top2: 0xc9c1af, pants: 0x232426,
+    shoes: 0x121212, accent: 0xb3242a, wrap: 0xd8cdb6, sole: 0x0b0b0b,
   },
-}
+  thug: {
+    skin: 0x9a6849, hair: 0x0d0b0a, top: 0x3c4146, top2: 0x2a2d31, pants: 0x2b2f3a,
+    shoes: 0x171718, accent: 0x8f2328, wrap: 0xb5a58e, sole: 0x0b0b0b,
+  },
+  machete: {
+    skin: 0xb07a56, hair: 0x0b0a09, top: 0x26292b, top2: 0x1b1d1f, pants: 0x252a30,
+    shoes: 0x131313, accent: 0xa1282c, wrap: 0xb7a891, sole: 0x0a0a0a,
+  },
+  bruiser: {
+    skin: 0x8d5d40, hair: 0x0a0908, top: 0x4a4440, top2: 0x35312e, pants: 0x2c2f34,
+    shoes: 0x141414, accent: 0x9c2027, wrap: 0xa99882, sole: 0x0a0a0a,
+  },
+  enforcer: {
+    skin: 0xa87350, hair: 0x0b0a09, top: 0x1d1f21, top2: 0x141516, pants: 0x1f2226,
+    shoes: 0x0e0e0f, accent: 0xc22a2e, wrap: 0xc0ae93, sole: 0x090909,
+  },
+};
 
-const THUG_TOPS = ['#2b312b', '#3a2d29', '#252a30', '#41382b', '#1f2524', '#4a3b31', '#31363a', '#2f2a24']
-const THUG_PANTS = ['#1d2022', '#242322', '#1a1d20', '#2a2b28', '#202226']
-const SKINS = ['#c68b63', '#a96f4c', '#8a5a3c', '#d29b74', '#7c4e34', '#b9825b', '#9c6242']
-const SHOES = ['#141516', '#1b1c1c', '#222222', '#2b2a26']
-
-function makePreset(kind, seed = 1) {
-  const rng = seeded(seed * 1049 + 7)
-  if (kind === 'lin' || kind === 'kenji') return { ...PALETTES[kind] }
-  const skin = SKINS[Math.floor(rng() * SKINS.length)]
-  const top = THUG_TOPS[Math.floor(rng() * THUG_TOPS.length)]
-  const pants = THUG_PANTS[Math.floor(rng() * THUG_PANTS.length)]
-  const shoe = SHOES[Math.floor(rng() * SHOES.length)]
-  if (kind === 'blade') {
-    return {
-      skin, skin2: shadeHex(skin, 0.85), hair: '#121110', top: '#1b1c1e', top2: '#101112',
-      pants: '#191b1d', accent: '#7b1b16', shoe: '#101112', sole: '#3a3833', wrap: '#26272a', eye: '#12100e',
-      stance: 'blade', height: 1.0, female: false, build: rng() > 0.75 ? 'athletic' : 'slim',
-      outfit: 'hoodie', hairStyle: 'hood', mask: true, handsOpen: false, hasWeapon: true, bandana: false,
-    }
-  }
-  if (kind === 'brute') {
-    return {
-      skin, skin2: shadeHex(skin, 0.82), hair: '#14110f', top: '#2e2a24', top2: '#23201c',
-      pants: '#1b1c1e', accent: '#8f1c15', shoe: '#121313', sole: '#4a463e', wrap: '#a89c82', eye: '#14100d',
-      stance: 'brute', height: 1.11, female: false, build: 'heavy', outfit: 'tank', hairStyle: rng() > 0.5 ? 'buzz' : 'bald',
-      mask: false, handsOpen: false, hasWeapon: false, bandana: false, beard: true, tattoos: true,
-    }
-  }
+function makeMaterials(pal) {
+  const mk = (color, opts = {}) => new THREE.MeshLambertMaterial({ color, ...opts });
+  const skin = new THREE.MeshPhongMaterial({ color: pal.skin, shininess: 16, specular: 0x2a1b12, emissive: 0x000000 });
   return {
-    skin, skin2: shadeHex(skin, 0.85), hair: '#151210', top, top2: shadeHex(top, 0.8),
-    pants, accent: '#7c211b', shoe, sole: '#57544b', wrap: rng() > 0.6 ? '#b3a88e' : shadeHex(pants, 1.3),
-    eye: '#14100d', stance: 'thug', height: 0.97 + rng() * 0.08, female: false,
-    build: rng() > 0.55 ? 'athletic' : 'slim', outfit: rng() > 0.35 ? 'tee' : 'tank',
-    hairStyle: rng() > 0.7 ? 'buzz' : 'short', mask: false, handsOpen: false, hasWeapon: false,
-    bandana: rng() > 0.55, tattoos: rng() > 0.7,
-  }
+    skin,
+    hair: new THREE.MeshPhongMaterial({ color: pal.hair, shininess: 42, specular: 0x3a3028, emissive: 0x000000 }),
+    top: mk(pal.top),
+    top2: mk(pal.top2),
+    pants: mk(pal.pants),
+    shoes: new THREE.MeshPhongMaterial({ color: pal.shoes, shininess: 26, specular: 0x222222 }),
+    accent: mk(pal.accent),
+    wrap: mk(pal.wrap),
+    sole: mk(pal.sole),
+    metal: new THREE.MeshPhongMaterial({ color: 0xb9bec2, shininess: 110, specular: 0xffffff, emissive: 0x000000 }),
+    metalDark: new THREE.MeshPhongMaterial({ color: 0x54595c, shininess: 80, specular: 0x9a9a9a }),
+    blade: new THREE.MeshPhongMaterial({ color: 0xc3c9cc, shininess: 140, specular: 0xffffff, emissive: 0x000000 }),
+  };
 }
 
-function shadeHex(hex, f) {
-  const c = new THREE.Color(hex)
-  c.multiplyScalar(f)
-  return '#' + c.getHexString()
-}
+/* ============================================================
+   Face
+   ============================================================ */
+function buildHead(parent, mats, opts) {
+  const head = new THREE.Group();
+  parent.add(head);
 
-function makeMachete() {
-  const group = new THREE.Group()
-  const metalMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa0a0, roughness: 0.3, metalness: 0.9, envMapIntensity: 1.2,
-  })
-  const handleMat = new THREE.MeshStandardMaterial({ color: 0x171412, roughness: 0.85, metalness: 0.05 })
+  addMesh(head, sphereGeo(), mats.skin, 0, 0.02, 0, 0.097, 0.112, 0.1); // cranium
+  addMesh(head, sphereGeo(), mats.skin, 0, -0.048, 0.016, 0.078, 0.062, 0.082); // jaw
+  addMesh(head, sphereGeo(), mats.skin, 0, -0.085, 0.052, 0.052, 0.032, 0.048); // chin
+  addMesh(head, sphereGeo(), mats.skin, 0.096, 0.012, -0.002, 0.018, 0.033, 0.016); // ears
+  addMesh(head, sphereGeo(), mats.skin, -0.096, 0.012, -0.002, 0.018, 0.033, 0.016);
 
-  const shape = new THREE.Shape()
-  shape.moveTo(-0.018, -0.06)
-  shape.lineTo(0.03, -0.06)
-  shape.quadraticCurveTo(0.055, -0.3, 0.062, -0.46)
-  shape.quadraticCurveTo(0.06, -0.55, 0.012, -0.59)
-  shape.quadraticCurveTo(-0.02, -0.52, -0.018, -0.36)
-  shape.quadraticCurveTo(-0.022, -0.18, -0.018, -0.06)
-  const bladeGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.012, bevelEnabled: true, bevelSize: 0.002, bevelThickness: 0.002, bevelSegments: 1, steps: 1 })
-  bladeGeo.translate(0, 0, -0.006)
-  const blade = new THREE.Mesh(bladeGeo, metalMat)
+  // eyes
+  addMesh(head, sphereGeo(), eyeWhiteMat, 0.036, 0.022, 0.086, 0.021, 0.014, 0.011);
+  addMesh(head, sphereGeo(), eyeWhiteMat, -0.036, 0.022, 0.086, 0.021, 0.014, 0.011);
+  addMesh(head, sphereGeo(), irisMat, 0.037, 0.021, 0.095, 0.0095, 0.0095, 0.004);
+  addMesh(head, sphereGeo(), irisMat, -0.037, 0.021, 0.095, 0.0095, 0.0095, 0.004);
+  // brows
+  const browMat = new THREE.MeshBasicMaterial({ color: opts.browColor ?? 0x171210 });
+  addMesh(head, boxGeo(), browMat, 0.038, 0.043, 0.091, 0.046, 0.008, 0.012, 0, 0, -0.1);
+  addMesh(head, boxGeo(), browMat, -0.038, 0.043, 0.091, 0.046, 0.008, 0.012, 0, 0, 0.1);
+  // nose
+  addMesh(head, coneGeo(), mats.skin, 0, 0.002, 0.098, 0.017, 0.05, 0.022, Math.PI / 2.1, 0, 0);
+  // mouth
+  addMesh(head, boxGeo(), mouthMat, 0, -0.046, 0.094, 0.042, 0.006, 0.006);
 
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.14, 8), handleMat)
-  handle.position.y = 0.01
-  const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 6), metalMat)
-  pommel.position.y = 0.085
-  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.014, 0.03), metalMat)
-  guard.position.y = -0.058
-
-  group.add(blade, handle, pommel, guard)
-  group.userData.metalMat = metalMat
-  group.userData.handleMat = handleMat
-  return group
-}
-
-export class CharacterModel {
-  constructor(kind, opts = {}) {
-    this.kind = kind
-    this.preset = opts.preset || makePreset(kind, opts.seed || 1)
-    this.p = this.preset
-    this.scale = opts.scale ?? this.p.height
-    this.female = !!this.p.female
-    this.build = this.p.build || 'athletic'
-
-    this.group = new THREE.Group()
-    this.group.scale.setScalar(this.scale)
-    this.body = new THREE.Group()
-    this.group.add(this.body)
-
-    this.bodyMat = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.68, metalness: 0.03, envMapIntensity: 0.55,
-    })
-    this.bodyMat.emissive = new THREE.Color(0x000000)
-    this.flashAmt = 0
-    this.flashColor = new THREE.Color(0xffffff)
-
-    this.joints = {}
-    this.baseHipY = 0.93
-    this.walkPhase = Math.random() * TAU
-    this.stanceName = this.p.stance || 'thug'
-    this.stance = STANCES[this.stanceName]
-    this.action = null
-    this.blockWeight = 0
-    this.hitLeanX = 0
-    this.hitLeanZ = 0
-    this.hitLeanV = 0
-    this.dead = false
-    this.deathT = 0
-    this.deathSide = 1
-    this.currentQ = {}
-    for (const j of JOINTS) this.currentQ[j] = new THREE.Quaternion()
-    this.targetE = new THREE.Euler()
-    this.targetQ = new THREE.Quaternion()
-    this._pose = {}
-    this._clipPose = {}
-    this._tmpColor = new THREE.Color()
-    this._tmpV = new THREE.Vector3()
-    this.chestRef = null
-    this.headRef = null
-
-    this._build()
-    this.setOpenHands(!!this.p.handsOpen)
-    this._applyPoseImmediate()
+  if (opts.beard) {
+    addMesh(head, sphereGeo(), mats.hair, 0, -0.072, 0.045, 0.062, 0.045, 0.058);
+    addMesh(head, sphereGeo(), mats.hair, 0, -0.048, 0.083, 0.04, 0.012, 0.012);
   }
 
-  /* ------------------------------------------------------------------ */
-  /* BUILD                                                               */
-  /* ------------------------------------------------------------------ */
+  // hair styles
+  const hairMat = mats.hair;
+  if (opts.hair === 'ponytail' || opts.hair === 'bun' || opts.hair === 'short' || opts.hair === 'bandana' || opts.hair === 'hood') {
+    const cap = addMesh(head, new THREE.SphereGeometry(1, 12, 8, 0, TAU, 0, Math.PI * 0.63), hairMat,
+      0, 0.026, -0.008, 0.104, 0.113, 0.106);
+    cap.rotation.x = -0.12;
+    addMesh(head, sphereGeo(), hairMat, 0, -0.005, -0.055, 0.095, 0.09, 0.055);
+  }
+  if (opts.hair === 'ponytail') {
+    const tail = new THREE.Group();
+    tail.position.set(0, 0.015, -0.095);
+    head.add(tail);
+    addMesh(tail, capsuleGeo(0.028, 0.09), hairMat, 0, -0.03, -0.02, 1, 1, 1, 0.35, 0, 0);
+    const tail2 = new THREE.Group();
+    tail2.position.set(0, -0.1, -0.04);
+    tail.add(tail2);
+    addMesh(tail2, capsuleGeo(0.022, 0.12), hairMat, 0, -0.07, -0.01, 1, 1, 1, 0.18, 0, 0);
+    opts._ponytail = tail2;
+  }
+  if (opts.hair === 'bun') {
+    addMesh(head, sphereGeo(), hairMat, 0, 0.09, -0.08, 0.05, 0.05, 0.05);
+  }
+  if (opts.hair === 'bandana') {
+    addMesh(head, cylGeo(0.109, 0.109, 0.038, 12), mats.accent, 0, 0.05, -0.004, 1, 1, 1, 0.08, 0, 0);
+    addMesh(head, boxGeo(), mats.accent, 0, 0.02, -0.11, 0.03, 0.09, 0.012, 0.3, 0, 0.15);
+  }
+  if (opts.mask) {
+    addMesh(head, boxGeo(), mats.top2, 0, -0.045, 0.079, 0.14, 0.072, 0.035, 0, 0, 0);
+  }
+  if (opts.headband) {
+    addMesh(head, cylGeo(0.108, 0.108, 0.032, 12), mats.accent, 0, 0.048, 0, 1, 1, 1, 0.1, 0, 0);
+    addMesh(head, boxGeo(), mats.accent, 0.01, 0.02, -0.112, 0.028, 0.1, 0.01, 0.4, 0, 0.2);
+  }
+  if (opts.hood) {
+    addMesh(head, new THREE.SphereGeometry(1, 12, 8, 0, TAU, 0, Math.PI * 0.7), mats.top2,
+      0, 0.03, -0.03, 0.135, 0.15, 0.14);
+  }
+  return head;
+}
 
-  _build() {
-    const p = this.p
-    const b = this.build
-    const female = this.female
-    const heavy = b === 'heavy' ? 1.16 : 1
-    const slim = b === 'slim' ? 0.93 : 1
-    const shoulderW = (female ? 0.185 : b === 'heavy' ? 0.225 : 0.198) * (b === 'slim' ? 0.96 : 1)
-    const torsoW = (female ? 0.93 : 1) * (b === 'heavy' ? 1.12 : b === 'slim' ? 0.96 : 1)
-    const limbW = (b === 'heavy' ? 1.18 : female ? 0.92 : 1)
-    const hipW = (female ? 1.03 : 1) * (b === 'heavy' ? 1.08 : 1)
+/* ============================================================
+   Fighter model
+   ============================================================ */
+export class FighterModel {
+  constructor(options = {}) {
+    this.opts = options;
+    const pal = PALETTES[options.palette] || PALETTES.thug;
+    this.mats = makeMaterials(pal);
+    this.flashMats = Object.values(this.mats);
+    this.flash = 0;
+    this.time = Math.random() * 10;
+    this.stepPhase = 0;
+    this.lookYaw = 0;
+    this.lookPitch = 0;
 
-    // rig
-    const hips = new THREE.Group()
-    hips.position.y = this.baseHipY
-    this.body.add(hips)
-    this.joints.hips = hips
+    const root = new THREE.Group();
+    this.root = root;
+    const body = new THREE.Group();
+    this.body = body;
+    root.add(body);
 
-    const spine = new THREE.Group()
-    spine.position.y = 0.06
-    hips.add(spine)
-    this.joints.spine = spine
+    const hips = new THREE.Group();
+    hips.position.y = 0.85;
+    body.add(hips);
+    this.hips = hips;
 
-    const chest = new THREE.Group()
-    chest.position.y = 0.22
-    spine.add(chest)
-    this.joints.chest = chest
-    this.chestRef = chest
+    addMesh(hips, pelvisGeo, this.mats.pants, 0, 0, 0);
 
-    const head = new THREE.Group()
-    head.position.y = 0.34
-    chest.add(head)
-    this.joints.head = head
-    this.headRef = head
+    const spine = new THREE.Group();
+    spine.position.y = 0.03;
+    hips.add(spine);
+    this.spine = spine;
 
-    // ---- torso ----
-    const torsoParts = []
-    const shirtColor = p.outfit === 'gi' ? p.top : p.top
-    const rings = [
-      { y: -0.315, rx: 0.143 * torsoW, rz: 0.098 },
-      { y: -0.24, rx: 0.148 * torsoW, rz: 0.101 },
-      { y: -0.1, rx: 0.158 * torsoW, rz: 0.108 },
-      { y: 0.04, rx: 0.178 * torsoW, rz: 0.118 },
-      { y: 0.16, rx: 0.198 * torsoW, rz: 0.124 },
-      { y: 0.235, rx: 0.196 * torsoW, rz: 0.118 },
-      { y: 0.285, rx: 0.13 * torsoW, rz: 0.09 },
-      { y: 0.315, rx: 0.062, rz: 0.062 },
-    ]
-    addPart(torsoParts, loft(rings, 16, true), shirtColor, { shade: 0.98, noise: 0.035, aoY: 0.18 })
-    // neck
-    addPart(torsoParts, cyl(0.055, 0.048, 0.1, 10), p.skin, { pos: [0, 0.34, 0], shade: 0.95, noise: 0.02 })
-    addPart(torsoParts, sphere(0.058, 10, 8), p.skin, { pos: [0, 0.3, 0], scale: [1, 0.7, 1], shade: 0.95 })
+    const chest = new THREE.Group();
+    chest.position.y = 0.30;
+    spine.add(chest);
+    this.chest = chest;
 
-    if (p.outfit === 'tank') {
-      // scoop neckline / exposed collar
-      addPart(torsoParts, sphere(0.075, 10, 8), p.skin, { pos: [0, 0.235, 0.108], scale: [1.25, 0.7, 0.22], shade: 1.0, noise: 0.01 })
-      addPart(torsoParts, box(0.035, 0.11, 0.02), p.top, { pos: [-0.085, 0.255, 0.108], rot: [0, 0, -0.16], shade: 1.0 })
-      addPart(torsoParts, box(0.035, 0.11, 0.02), p.top, { pos: [0.085, 0.255, 0.108], rot: [0, 0, 0.16], shade: 1.0 })
-      // shoulder seams
-      addPart(torsoParts, box(0.04, 0.03, 0.18), p.top2, { pos: [-0.14, 0.265, 0], rot: [0, 0, -0.25], shade: 0.9 })
-      addPart(torsoParts, box(0.04, 0.03, 0.18), p.top2, { pos: [0.14, 0.265, 0], rot: [0, 0, 0.25], shade: 0.9 })
-    } else if (p.outfit === 'gi') {
-      // exposed chest V
-      addPart(torsoParts, sphere(0.07, 10, 8), p.skin, { pos: [0, 0.17, 0.113], scale: [1.15, 1.55, 0.2], shade: 1.02, noise: 0.012 })
-      // lapels
-      addPart(torsoParts, box(0.072, 0.44, 0.022), p.top2, { pos: [-0.085, 0.095, 0.115], rot: [0.04, 0, -0.18], shade: 0.92 })
-      addPart(torsoParts, box(0.072, 0.44, 0.022), p.top2, { pos: [0.085, 0.095, 0.115], rot: [0.04, 0, 0.18], shade: 0.92 })
-      // belt
-      addPart(torsoParts, new THREE.CylinderGeometry(1, 1, 0.06, 16, 1, true), p.accent, { pos: [0, -0.265, 0], scale: [0.15 * torsoW, 1, 0.105], shade: 0.95 })
-      addPart(torsoParts, box(0.06, 0.05, 0.03), p.accent, { pos: [0, -0.265, 0.11], shade: 0.9 })
-      addPart(torsoParts, box(0.035, 0.18, 0.012), p.accent, { pos: [-0.05, -0.36, 0.105], rot: [0.1, 0, 0.1], shade: 0.85 })
-      addPart(torsoParts, box(0.03, 0.14, 0.012), p.accent, { pos: [-0.075, -0.33, 0.105], rot: [0.08, 0, 0.24], shade: 0.8 })
+    // torso + clothing shell
+    addMesh(chest, torsoGeo, this.mats.skin, 0, 0, 0);
+    const shell = addMesh(chest, torsoGeo, this.mats.top, 0, 0, 0);
+    shell.scale.set(1.035, 1.004, 1.045);
+    // collarbone / upper chest detail
+    addMesh(chest, sphereGeo(), this.mats.top, 0.075, 0.19, 0.075, 0.08, 0.035, 0.03);
+    addMesh(chest, sphereGeo(), this.mats.top, -0.075, 0.19, 0.075, 0.08, 0.035, 0.03);
+
+    // outfit details
+    if (options.outfit === 'gi') {
+      addMesh(chest, boxGeo(), this.mats.top2, 0.05, 0.13, 0.132, 0.042, 0.27, 0.012, 0, 0, -0.42);
+      addMesh(chest, boxGeo(), this.mats.top2, -0.05, 0.13, 0.132, 0.042, 0.27, 0.012, 0, 0, 0.42);
+      addMesh(chest, boxGeo(), this.mats.top, 0, 0.02, 0.14, 0.17, 0.05, 0.014);
+      // black belt
+      addMesh(hips, cylGeo(0.153, 0.16, 0.07, 12), this.mats.hair, 0, 0.03, 0, 1, 1, 0.74);
+      addMesh(hips, boxGeo(), this.mats.hair, 0, 0.0, 0.115, 0.1, 0.032, 0.028, 0, 0, 0.1);
+      addMesh(hips, boxGeo(), this.mats.hair, 0.02, -0.09, 0.11, 0.03, 0.14, 0.018, 0.1, 0, 0.15);
+      addMesh(hips, boxGeo(), this.mats.hair, -0.025, -0.08, 0.105, 0.026, 0.12, 0.016, 0.05, 0, -0.2);
+      addMesh(hips, boxGeo(), this.mats.accent, 0.015, -0.01, 0.13, 0.03, 0.05, 0.01, 0, 0, 0.2);
+    } else if (options.outfit === 'wingchun') {
+      // high collar, red piping, sash
+      addMesh(chest, cylGeo(0.08, 0.105, 0.075, 10), this.mats.top2, 0, 0.265, -0.004, 1, 1, 0.8);
+      addMesh(chest, boxGeo(), this.mats.accent, 0, 0.24, 0.095, 0.05, 0.09, 0.016, 0, 0, 0);
+      addMesh(chest, boxGeo(), this.mats.accent, 0.064, 0.14, 0.134, 0.012, 0.24, 0.012, 0, 0, -0.38);
+      addMesh(chest, boxGeo(), this.mats.accent, -0.064, 0.14, 0.134, 0.012, 0.24, 0.012, 0, 0, 0.38);
+      addMesh(hips, cylGeo(0.15, 0.157, 0.058, 12), this.mats.accent, 0, 0.02, 0, 1, 1, 0.74);
+      addMesh(hips, boxGeo(), this.mats.accent, 0.06, -0.1, 0.088, 0.026, 0.19, 0.014, 0.1, 0, 0.18);
+      addMesh(hips, boxGeo(), this.mats.accent, 0.095, -0.22, 0.075, 0.022, 0.1, 0.012, 0.2, 0, 0.25);
+    } else if (options.outfit === 'hoodie') {
+      // kangaroo pocket + drawstrings
+      addMesh(chest, boxGeo(), this.mats.top2, 0, -0.15, 0.118, 0.22, 0.12, 0.02);
+      addMesh(chest, boxGeo(), this.mats.wrap, 0.03, 0.12, 0.136, 0.007, 0.14, 0.007, 0.1, 0, 0.1);
+      addMesh(chest, boxGeo(), this.mats.wrap, -0.03, 0.12, 0.136, 0.007, 0.14, 0.007, 0.1, 0, -0.1);
+    } else if (options.outfit === 'tank') {
+      addMesh(chest, boxGeo(), this.mats.skin, 0, 0.15, 0.122, 0.075, 0.16, 0.02);
+      addMesh(chest, sphereGeo(), this.mats.skin, 0.078, 0.2, 0.062, 0.062, 0.032, 0.038);
+      addMesh(chest, sphereGeo(), this.mats.skin, -0.078, 0.2, 0.062, 0.062, 0.032, 0.038);
+    }
+
+    // neck + head
+    const neck = new THREE.Group();
+    neck.position.y = 0.285;
+    chest.add(neck);
+    this.neck = neck;
+    addMesh(neck, cylGeo(0.042, 0.05, 0.09, 8), this.mats.skin, 0, 0.03, 0);
+    const head = buildHead(neck, this.mats, options);
+    head.position.y = 0.115;
+    this.head = head;
+    this.ponytail = options._ponytail || null;
+
+    // arms
+    const shoulderGeo = sphereGeo();
+    const armL = this.buildArm(1);
+    const armR = this.buildArm(-1);
+    this.shoulderL = armL.shoulder; this.elbowL = armL.elbow; this.wristL = armL.wrist;
+    this.shoulderR = armR.shoulder; this.elbowR = armR.elbow; this.wristR = armR.wrist;
+    this.handL = armL.hand; this.handR = armR.hand;
+
+    // legs
+    this.hipL = this.buildLeg(1); this.hipR = this.buildLeg(-1);
+    this.kneeL = this.hipL.userData.knee; this.ankleL = this.hipL.userData.ankle;
+    this.kneeR = this.hipR.userData.knee; this.ankleR = this.hipR.userData.ankle;
+
+    // weapon
+    if (options.weapon === 'machete') this.buildMachete(armR.hand);
+
+    // ground shadow
+    const shadowTex = makeShadowTexture();
+    const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.4, depthWrite: false, color: 0x000000 });
+    this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.3), shadowMat);
+    this.shadow.rotation.x = -Math.PI / 2;
+    this.shadow.position.y = 0.012;
+    this.shadow.renderOrder = 1;
+    root.add(this.shadow);
+
+    this.joints = {
+      hips, spine, chest, neck, head,
+      shoulderL: armL.shoulder, elbowL: armL.elbow, wristL: armL.wrist,
+      shoulderR: armR.shoulder, elbowR: armR.elbow, wristR: armR.wrist,
+      hipL: this.hipL, kneeL: this.kneeL, ankleL: this.ankleL,
+      hipR: this.hipR, kneeR: this.kneeR, ankleR: this.ankleR,
+    };
+    // initial rotations
+    for (const [name, joint] of Object.entries(this.joints)) {
+      const p = GUARD[name] || [0, 0, 0];
+      joint.rotation.set(p[0], p[1], p[2]);
+    }
+    this.curPose = { ...GUARD };
+    this.baseY = 0.84;
+
+    if (options.scale) root.scale.setScalar(options.scale);
+  }
+
+  buildArm(side) {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(0.178 * side, 0.228, 0);
+    this.chest.add(shoulder);
+    addMesh(shoulder, sphereGeo(), this.mats.top, 0, -0.004, 0, 0.072, 0.068, 0.07); // deltoid / sleeve cap
+    addMesh(shoulder, capsuleGeo(0.055, 0.17), this.mats.skin, 0, -0.145, 0);
+    addMesh(shoulder, sphereGeo(), this.mats.skin, 0, -0.155, 0.022, 0.047, 0.07, 0.042); // bicep
+    if (this.opts.outfit === 'gi') {
+      addMesh(shoulder, capsuleGeo(0.061, 0.18), this.mats.top, 0, -0.145, 0);
+      addMesh(shoulder, cylGeo(0.06, 0.056, 0.035, 8), this.mats.top2, 0, -0.272, 0);
+    }
+    const elbow = new THREE.Group();
+    elbow.position.y = -0.285;
+    shoulder.add(elbow);
+    addMesh(elbow, sphereGeo(), this.mats.skin, 0, 0, 0, 0.048, 0.052, 0.048);
+    addMesh(elbow, capsuleGeo(0.043, 0.17), this.mats.skin, 0, -0.125, 0);
+    addMesh(elbow, sphereGeo(), this.mats.skin, 0, -0.055, 0.018, 0.042, 0.055, 0.037);
+    if (this.opts.outfit === 'wingchun' || this.opts.outfit === 'gi') {
+      addMesh(elbow, cylGeo(0.048, 0.045, 0.115, 8), this.mats.wrap, 0, -0.2, 0);
+    }
+    const wrist = new THREE.Group();
+    wrist.position.y = -0.26;
+    elbow.add(wrist);
+    // fist
+    const fist = new THREE.Group();
+    wrist.add(fist);
+    addMesh(fist, roundBoxGeo(0.066, 0.072, 0.056, 0.02), this.mats.skin, 0, -0.045, 0.002);
+    addMesh(fist, roundBoxGeo(0.065, 0.036, 0.052, 0.014), this.mats.skin, 0, -0.08, 0.006);
+    addMesh(fist, capsuleGeo(0.015, 0.026), this.mats.skin, 0.0, -0.056, 0.032, 1, 1, 1, 0, 0, 0.9);
+    return { shoulder, elbow, wrist, hand: fist };
+  }
+
+  buildLeg(side) {
+    const hip = new THREE.Group();
+    hip.position.set(0.098 * side, -0.025, 0);
+    this.hips.add(hip);
+    addMesh(hip, capsuleGeo(0.08, 0.21), this.mats.pants, 0, -0.19, 0);
+    addMesh(hip, sphereGeo(), this.mats.pants, 0, -0.19, 0.018, 0.068, 0.11, 0.058);
+    const knee = new THREE.Group();
+    knee.position.y = -0.39;
+    hip.add(knee);
+    addMesh(knee, sphereGeo(), this.mats.pants, 0, 0, 0, 0.067, 0.064, 0.067);
+    addMesh(knee, capsuleGeo(0.055, 0.21), this.mats.pants, 0, -0.16, 0);
+    addMesh(knee, sphereGeo(), this.mats.pants, 0, -0.09, -0.024, 0.05, 0.085, 0.042);
+    const ankle = new THREE.Group();
+    ankle.position.y = -0.35;
+    knee.add(ankle);
+    addMesh(ankle, roundBoxGeo(0.1, 0.072, 0.24, 0.03), this.mats.shoes, 0, -0.043, 0.045);
+    addMesh(ankle, roundBoxGeo(0.106, 0.02, 0.25, 0.01), this.mats.sole, 0, -0.082, 0.045);
+    addMesh(ankle, capsuleGeo(0.048, 0.06), this.mats.shoes, 0, 0.005, -0.005);
+    hip.userData.knee = knee;
+    hip.userData.ankle = ankle;
+    return hip;
+  }
+
+  buildMachete(hand) {
+    const g = new THREE.Group();
+    g.position.set(0, -0.07, 0.015);
+    g.rotation.set(0.1, 0, 0);
+    hand.add(g);
+    addMesh(g, cylGeo(0.016, 0.018, 0.13, 6), this.mats.metalDark, 0, 0.02, 0);
+    addMesh(g, boxGeo(), this.mats.metalDark, 0, -0.045, 0.01, 0.062, 0.014, 0.026);
+    const shape = new THREE.Shape();
+    shape.moveTo(-0.026, 0);
+    shape.lineTo(0.03, 0);
+    shape.lineTo(0.036, -0.35);
+    shape.lineTo(0.014, -0.46);
+    shape.lineTo(-0.03, -0.44);
+    shape.lineTo(-0.032, -0.08);
+    shape.lineTo(-0.026, 0);
+    const bladeGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.007, bevelEnabled: true, bevelSize: 0.003, bevelThickness: 0.002, bevelSegments: 1, steps: 1 });
+    bladeGeo.translate(0, 0, -0.0035);
+    const blade = new THREE.Mesh(bladeGeo, this.mats.blade);
+    blade.position.y = -0.052;
+    g.add(blade);
+    addMesh(g, boxGeo(), this.mats.metal, 0.031, -0.1, 0, 0.006, 0.36, 0.008);
+    this.weapon = g;
+    this.blade = blade;
+  }
+
+  setFlash(strength = 1) { this.flash = Math.max(this.flash, strength); }
+
+  animate(dt, ctx = {}) {
+    this.time += dt;
+    const t = this.time;
+    const state = ctx.state || 'idle';
+    const speed = clamp(ctx.speed || 0, 0, 1);
+    const rate = ctx.rate || 12;
+
+    let base = GUARD;
+    if (state === 'idle') base = IDLE;
+    else if (state === 'guard') base = GUARD;
+    else if (state === 'block') base = sampleKeys(ATTACK_POSES.block, 1);
+    else if (state === 'dodge') base = sampleKeys(ATTACK_POSES.dodge, 0.35);
+    else if (state === 'hit') base = sampleKeys(ATTACK_POSES.hit, 0.22);
+    else if (state === 'victory') base = sampleKeys(ATTACK_POSES.victory, 1);
+
+    // movement cycle
+    if (speed > 0.04 && state !== 'attack' && state !== 'block') {
+      this.stepPhase += dt * (5.5 + speed * 5);
+      const s = Math.sin(this.stepPhase);
+      const c = Math.cos(this.stepPhase);
+      const amp = 0.32 * speed;
+      base = {
+        ...base,
+        hipL: [base.hipL[0] - s * amp - 0.05, 0, base.hipL[2]],
+        hipR: [base.hipR[0] + s * amp - 0.05, 0, base.hipR[2]],
+        kneeL: [base.kneeL[0] + Math.max(0, -s) * 0.45 * speed, 0, 0],
+        kneeR: [base.kneeR[0] + Math.max(0, s) * 0.45 * speed, 0, 0],
+        ankleL: [base.ankleL[0] - Math.max(0, -s) * 0.2 * speed, 0, 0],
+        ankleR: [base.ankleR[0] - Math.max(0, s) * 0.2 * speed, 0, 0],
+        spine: [base.spine[0] + 0.05 * speed, base.spine[1] + s * 0.05 * speed, base.spine[2] + c * 0.02 * speed],
+        chest: [base.chest[0], base.chest[1] - s * 0.05 * speed, base.chest[2]],
+        shoulderL: [base.shoulderL[0] - s * 0.08 * speed, base.shoulderL[1], base.shoulderL[2]],
+        shoulderR: [base.shoulderR[0] + s * 0.08 * speed, base.shoulderR[1], base.shoulderR[2]],
+      };
+    } else if (state !== 'attack') {
+      this.stepPhase *= Math.pow(0.0001, dt);
+    }
+
+    // attack overrides
+    if (ctx.attackPose && ATTACK_POSES[ctx.attackPose]) {
+      base = sampleKeys(ATTACK_POSES[ctx.attackPose], ctx.attackT || 0);
+    }
+
+    // hit flinch overlay
+    if (ctx.hit > 0) {
+      const h = Math.sin(clamp(ctx.hit, 0, 1) * Math.PI);
+      base = {
+        ...base,
+        spine: [base.spine[0] - 0.28 * h, base.spine[1] - 0.12 * h, base.spine[2]],
+        chest: [base.chest[0] - 0.12 * h, base.chest[1], base.chest[2]],
+        head: [base.head[0] - 0.3 * h, base.head[1], base.head[2]],
+        shoulderL: [base.shoulderL[0] + 0.3 * h, base.shoulderL[1], base.shoulderL[2] + 0.15 * h],
+        shoulderR: [base.shoulderR[0] + 0.3 * h, base.shoulderR[1], base.shoulderR[2] - 0.15 * h],
+      };
+    }
+
+    // breathing / idle sway
+    const breathe = Math.sin(t * 1.55) * 0.012;
+    const sway = Math.sin(t * 0.85) * 0.012;
+    base = {
+      ...base,
+      spine: [base.spine[0] + breathe, base.spine[1] + sway, base.spine[2]],
+      chest: [base.chest[0] + breathe * 0.6, base.chest[1] - sway * 0.5, base.chest[2]],
+      shoulderL: [base.shoulderL[0] - breathe * 0.8, base.shoulderL[1], base.shoulderL[2]],
+      shoulderR: [base.shoulderR[0] - breathe * 0.8, base.shoulderR[1], base.shoulderR[2]],
+    };
+
+    // head tracking toward target
+    if (ctx.lookAt) {
+      const dx = ctx.lookAt.x - this.root.position.x;
+      const dz = ctx.lookAt.z - this.root.position.z;
+      const worldYaw = Math.atan2(dx, dz);
+      let rel = worldYaw - this.root.rotation.y;
+      while (rel > Math.PI) rel -= TAU;
+      while (rel < -Math.PI) rel += TAU;
+      const dy = ctx.lookAt.y - (this.root.position.y + 1.45);
+      this.lookYaw = damp(this.lookYaw, clamp(rel, -0.8, 0.8) * 0.62, 8, dt);
+      this.lookPitch = damp(this.lookPitch, clamp(-Math.atan2(dy, Math.max(1, Math.hypot(dx, dz))) * 0.6, -0.35, 0.35), 8, dt);
     } else {
-      // tee collar
-      addPart(torsoParts, new THREE.CylinderGeometry(1, 1, 0.035, 14, 1, true), p.top2, { pos: [0, 0.295, 0], scale: [0.09, 1, 0.075], shade: 0.9 })
+      this.lookYaw = damp(this.lookYaw, 0, 5, dt);
+      this.lookPitch = damp(this.lookPitch, 0, 5, dt);
+    }
+    base = {
+      ...base,
+      head: [base.head[0] + this.lookPitch, base.head[1] + this.lookYaw, base.head[2]],
+      neck: [base.neck[0], base.neck[1] + this.lookYaw * 0.35, base.neck[2]],
+    };
+
+    // apply with damped joints
+    const attackRate = ctx.attackPose ? 30 : rate;
+    for (const k of POSE_KEYS) {
+      const joint = this.joints[k];
+      if (!joint) continue;
+      const p = base[k] || [0, 0, 0];
+      joint.rotation.x = damp(joint.rotation.x, p[0], attackRate, dt);
+      joint.rotation.y = damp(joint.rotation.y, p[1], attackRate, dt);
+      joint.rotation.z = damp(joint.rotation.z, p[2], attackRate, dt);
     }
 
-    if (p.outfit === 'hoodie') {
-      // hood bunched at the back of the neck
-      addPart(torsoParts, sphere(0.135, 12, 8), p.top2, { pos: [0, 0.265, -0.075], scale: [1.05, 0.5, 0.8], shade: 0.9 })
-      addPart(torsoParts, box(0.3, 0.03, 0.02), p.top2, { pos: [0, 0.24, 0.11], shade: 0.8 })
+    // body bob
+    const bob = (speed > 0.04 && state !== 'attack' ? Math.abs(Math.sin(this.stepPhase * 2)) * 0.022 * speed : 0)
+      + Math.sin(t * 1.5) * 0.004 + (state === 'dodge' ? -0.07 : 0);
+    this.body.position.y = damp(this.body.position.y, bob, 14, dt);
+    this.hips.position.y = damp(this.hips.position.y, this.baseY - (ctx.crouch || 0), 10, dt);
+
+    // ponytail secondary motion
+    if (this.ponytail) {
+      this.ponytail.rotation.x = Math.sin(t * 2.3) * 0.1 + speed * 0.2;
+      this.ponytail.rotation.z = Math.sin(t * 1.7 + 1) * 0.12;
     }
 
-    if (p.tattoos) {
-      addPart(torsoParts, sphere(0.055, 8, 6), '#3b2a22', { pos: [-0.1, 0.16, 0.115], scale: [1.4, 1.0, 0.15], shade: 0.9 })
+    // hit flash
+    if (this.flash > 0) {
+      this.flash = Math.max(0, this.flash - dt * 7);
+      const f = this.flash * this.flash;
+      for (const m of this.flashMats) {
+        if (!m.emissive) continue;
+        m.emissive.setRGB(f * 0.85, f * 0.28, f * 0.16);
+      }
+    }
+    if (this.weaponGlow > 0) {
+      this.weaponGlow = Math.max(0, this.weaponGlow - dt * 2.2);
+      if (this.mats.blade) this.mats.blade.emissive.setRGB(this.weaponGlow * 0.9, this.weaponGlow * 0.12, this.weaponGlow * 0.08);
     }
 
-    const torso = mergePart(torsoParts, this.bodyMat)
-    chest.add(torso)
-    this.torsoMesh = torso
-
-    // ---- pelvis ----
-    const pelvisParts = []
-    addPart(pelvisParts, loft([
-      { y: -0.14, rx: 0.148 * hipW, rz: 0.102 },
-      { y: -0.08, rx: 0.162 * hipW, rz: 0.112 },
-      { y: 0.0, rx: 0.165 * hipW, rz: 0.114 },
-      { y: 0.1, rx: 0.152 * hipW, rz: 0.105 },
-      { y: 0.14, rx: 0.135 * hipW, rz: 0.098 },
-    ], 14, true), p.pants, { shade: 0.95, aoY: 0.1 })
-    if (p.outfit !== 'gi') {
-      addPart(pelvisParts, new THREE.CylinderGeometry(1, 1, 0.05, 16, 1, true), p.accent, { pos: [0, 0.07, 0], scale: [0.163 * hipW, 1, 0.115], shade: 0.95 })
+    if (ctx.lean) {
+      this.body.rotation.z = damp(this.body.rotation.z, ctx.lean, 10, dt);
+      this.body.rotation.x = damp(this.body.rotation.x, (ctx.leanX || 0), 10, dt);
     } else {
-      addPart(pelvisParts, new THREE.CylinderGeometry(1, 1, 0.05, 16, 1, true), p.top, { pos: [0, 0.07, 0], scale: [0.163 * hipW, 1, 0.115], shade: 0.9 })
-    }
-    const pelvis = mergePart(pelvisParts, this.bodyMat)
-    hips.add(pelvis)
-
-    // ---- head ----
-    const headParts = []
-    addPart(headParts, sphere(0.102, 16, 12), p.skin, { pos: [0, 0.075, 0], scale: [0.95, 1.06, 0.99], shade: 1.0, noise: 0.015, aoY: 0.12 })
-    addPart(headParts, sphere(0.078, 14, 10), p.skin, { pos: [0, 0.028, 0.035], scale: [1.0, 0.98, 0.9], shade: 1.0, noise: 0.012 })
-    addPart(headParts, sphere(0.058, 12, 9), p.skin, { pos: [0, -0.012, 0.038], scale: [1.05, 0.78, 0.92], shade: 0.96, noise: 0.01 })
-    addPart(headParts, sphere(0.026, 10, 8), p.skin, { pos: [0, -0.045, 0.078], scale: [1.35, 0.8, 1.0], shade: 0.98 })
-    addPart(headParts, sphere(0.03, 8, 6), p.skin, { pos: [-0.052, 0.005, 0.072], scale: [0.9, 1.0, 0.7], shade: 1.0 })
-    addPart(headParts, sphere(0.03, 8, 6), p.skin, { pos: [0.052, 0.005, 0.072], scale: [0.9, 1.0, 0.7], shade: 1.0 })
-    // brow ridge
-    addPart(headParts, box(0.105, 0.017, 0.03), p.skin2, { pos: [0, 0.093, 0.089], rot: [0.12, 0, 0], shade: 0.92 })
-    // nose
-    addPart(headParts, box(0.021, 0.052, 0.032), p.skin2, { pos: [0, 0.058, 0.098], rot: [0.2, 0, 0], shade: 0.98 })
-    addPart(headParts, sphere(0.017, 8, 6), p.skin, { pos: [0, 0.034, 0.111], scale: [1.15, 0.85, 1.0], shade: 1.02 })
-    // eye sockets
-    addPart(headParts, sphere(0.021, 8, 6), '#5b3a2c', { pos: [-0.039, 0.074, 0.092], scale: [1.15, 0.72, 0.5], shade: 0.9 })
-    addPart(headParts, sphere(0.021, 8, 6), '#5b3a2c', { pos: [0.039, 0.074, 0.092], scale: [1.15, 0.72, 0.5], shade: 0.9 })
-    // sclera + pupil
-    addPart(headParts, sphere(0.0135, 8, 6), '#d8d0c1', { pos: [-0.039, 0.073, 0.101], scale: [1.0, 0.72, 0.45], shade: 0.95 })
-    addPart(headParts, sphere(0.0135, 8, 6), '#d8d0c1', { pos: [0.039, 0.073, 0.101], scale: [1.0, 0.72, 0.45], shade: 0.95 })
-    addPart(headParts, sphere(0.0068, 8, 6), p.eye, { pos: [-0.039, 0.072, 0.112], scale: [1, 1, 0.6], shade: 1 })
-    addPart(headParts, sphere(0.0068, 8, 6), p.eye, { pos: [0.039, 0.072, 0.112], scale: [1, 1, 0.6], shade: 1 })
-    // brows
-    addPart(headParts, box(0.038, 0.007, 0.012), p.hair, { pos: [-0.039, 0.089, 0.106], rot: [0, 0, -0.12], shade: 1 })
-    addPart(headParts, box(0.038, 0.007, 0.012), p.hair, { pos: [0.039, 0.089, 0.106], rot: [0, 0, 0.12], shade: 1 })
-    // mouth
-    addPart(headParts, box(0.043, 0.006, 0.008), '#5b2c27', { pos: [0, 0.001, 0.105], shade: 1 })
-    addPart(headParts, sphere(0.017, 8, 6), p.skin2, { pos: [0, -0.012, 0.104], scale: [1.4, 0.45, 0.4], shade: 0.95 })
-    // ears
-    addPart(headParts, sphere(0.014, 8, 6), p.skin, { pos: [-0.098, 0.062, 0.006], scale: [0.55, 1.5, 1.0], shade: 0.95 })
-    addPart(headParts, sphere(0.014, 8, 6), p.skin, { pos: [0.098, 0.062, 0.006], scale: [0.55, 1.5, 1.0], shade: 0.95 })
-    if (p.beard) {
-      addPart(headParts, sphere(0.062, 10, 8), p.hair, { pos: [0, -0.035, 0.055], scale: [1.0, 0.7, 0.85], shade: 0.8 })
-      addPart(headParts, box(0.09, 0.012, 0.02), p.hair, { pos: [0, -0.018, 0.103], shade: 0.8 })
-    }
-
-    // hair
-    const hair = p.hair
-    if (p.hairStyle === 'bun') {
-      addPart(headParts, new THREE.SphereGeometry(0.108, 14, 8, 0, TAU, 0, Math.PI * 0.47), hair, { pos: [0, 0.088, -0.006], scale: [1.0, 1.08, 1.03], shade: 1.0 })
-      addPart(headParts, sphere(0.093, 12, 9), hair, { pos: [0, 0.052, -0.048], scale: [0.96, 0.95, 0.82], shade: 0.95 })
-      addPart(headParts, sphere(0.047, 10, 8), hair, { pos: [0, 0.09, -0.118], scale: [1, 1.1, 1], shade: 0.95 })
-      addPart(headParts, capsule(0.023, 0.1, 8, 3), hair, { pos: [0.01, -0.02, -0.128], rot: [0.22, 0, -0.12], shade: 0.9 })
-      addPart(headParts, box(0.024, 0.012, 0.02), p.accent, { pos: [0, 0.055, -0.128], shade: 0.9 })
-      // fringe
-      addPart(headParts, box(0.07, 0.026, 0.018), hair, { pos: [-0.02, 0.108, 0.09], rot: [0.1, 0, -0.16], shade: 0.95 })
-      addPart(headParts, box(0.05, 0.018, 0.016), hair, { pos: [0.05, 0.11, 0.075], rot: [0.1, 0, 0.22], shade: 0.9 })
-    } else if (p.hairStyle === 'hood') {
-      addPart(headParts, new THREE.SphereGeometry(0.122, 14, 9, 0, TAU, 0, Math.PI * 0.56), p.top2, { pos: [0, 0.09, -0.018], scale: [1.05, 1.12, 1.08], shade: 0.9 })
-      addPart(headParts, sphere(0.105, 12, 9), p.top2, { pos: [0, 0.045, -0.07], scale: [1.02, 0.95, 0.8], shade: 0.82 })
-      addPart(headParts, sphere(0.073, 10, 8), '#121315', { pos: [0, -0.012, 0.06], scale: [1.02, 0.7, 0.62], shade: 0.9 })
-      addPart(headParts, box(0.12, 0.022, 0.02), '#121315', { pos: [0, 0.032, 0.1], shade: 0.8 })
-    } else if (p.hairStyle === 'buzz') {
-      addPart(headParts, new THREE.SphereGeometry(0.105, 14, 8, 0, TAU, 0, Math.PI * 0.42), hair, { pos: [0, 0.083, -0.004], scale: [0.99, 1.02, 1.0], shade: 0.95 })
-      addPart(headParts, sphere(0.09, 12, 8), hair, { pos: [0, 0.05, -0.04], scale: [0.9, 0.8, 0.65], shade: 0.9 })
-    } else if (p.hairStyle !== 'bald') {
-      addPart(headParts, new THREE.SphereGeometry(0.108, 14, 8, 0, TAU, 0, Math.PI * 0.49), hair, { pos: [0, 0.085, -0.005], scale: [1.01, 1.05, 1.02], shade: 1.0 })
-      addPart(headParts, sphere(0.092, 12, 9), hair, { pos: [0, 0.05, -0.045], scale: [0.94, 0.92, 0.75], shade: 0.92 })
-      addPart(headParts, box(0.075, 0.02, 0.02), hair, { pos: [-0.025, 0.105, 0.09], rot: [0.12, 0, -0.1], shade: 0.95 })
-      addPart(headParts, box(0.035, 0.026, 0.016), hair, { pos: [0.045, 0.102, 0.088], rot: [0.1, 0, 0.2], shade: 0.9 })
-      addPart(headParts, box(0.018, 0.035, 0.012), hair, { pos: [-0.089, 0.06, 0.055], rot: [0, 0, 0.1], shade: 0.85 })
-      addPart(headParts, box(0.018, 0.035, 0.012), hair, { pos: [0.089, 0.06, 0.055], rot: [0, 0, -0.1], shade: 0.85 })
-    }
-    if (p.bandana) {
-      addPart(headParts, new THREE.TorusGeometry(0.101, 0.013, 4, 18), p.accent, { pos: [0, 0.095, -0.005], rot: [Math.PI / 2, 0, 0], scale: [1.0, 1.0, 0.8], shade: 0.9 })
-    }
-    const headMesh = mergePart(headParts, this.bodyMat)
-    head.add(headMesh)
-    this.headMesh = headMesh
-
-    // ---- arms ----
-    for (const side of [-1, 1]) {
-      const S = side === -1 ? 'L' : 'R'
-      const sx = side * shoulderW
-      const shoulder = new THREE.Group()
-      shoulder.position.set(sx, 0.16, 0)
-      chest.add(shoulder)
-      this.joints['shoulder' + S] = shoulder
-
-      const upperParts = []
-      addPart(upperParts, sphere(0.066 * limbW, 10, 8), p.outfit === 'hoodie' || p.outfit === 'tee' ? p.top : p.skin, { pos: [0, 0, 0], scale: [1.05, 1.0, 1.0], shade: 0.98, aoY: 0.08 })
-      if (p.outfit === 'hoodie' || p.outfit === 'tee' || p.outfit === 'gi') {
-        const sleeveLen = p.outfit === 'hoodie' ? 0.15 : 0.09
-        addPart(upperParts, capsule(0.049 * limbW, sleeveLen, 9, 3), p.top, { pos: [0, -0.075, 0], shade: 0.97, aoY: 0.06 })
-        addPart(upperParts, capsule(0.043 * limbW, 0.09, 9, 3), p.skin, { pos: [0, -0.205, 0], shade: 0.98 })
-      } else {
-        addPart(upperParts, capsule(0.048 * limbW, 0.19, 9, 3), p.skin, { pos: [0, -0.115, 0], shade: 0.98, aoY: 0.06 })
-      }
-      addPart(upperParts, sphere(0.044 * limbW, 9, 7), p.skin, { pos: [0, -0.225, 0], shade: 0.96 })
-      addPart(upperParts, sphere(0.041 * limbW, 9, 7), p.skin, { pos: [0, -0.29, 0], shade: 0.94 })
-      if (p.tattoos) {
-        addPart(upperParts, new THREE.CylinderGeometry(1, 1, 0.035, 10, 1, true), '#2e241f', { pos: [0, -0.16, 0], scale: [0.046 * limbW, 1, 0.046 * limbW], shade: 0.9 })
-      }
-      const upper = mergePart(upperParts, this.bodyMat)
-      shoulder.add(upper)
-
-      const elbow = new THREE.Group()
-      elbow.position.y = -0.29
-      shoulder.add(elbow)
-      this.joints['elbow' + S] = elbow
-
-      const foreParts = []
-      addPart(foreParts, capsule(0.039 * limbW, 0.15, 9, 3), p.skin, { pos: [0, -0.1, 0], shade: 0.98, aoY: 0.05 })
-      addPart(foreParts, sphere(0.041 * limbW, 9, 7), p.skin, { pos: [0, -0.05, 0.005], scale: [1.05, 1.2, 1.0], shade: 0.99 })
-      addPart(foreParts, sphere(0.028 * limbW, 8, 6), p.skin, { pos: [0, -0.235, 0], shade: 0.96 })
-      // wraps
-      if (p.outfit === 'tank' || p.outfit === 'gi') {
-        for (let w = 0; w < 3; w++) {
-          addPart(foreParts, new THREE.CylinderGeometry(1, 1, 0.026, 10, 1, true), p.wrap, {
-            pos: [0, -0.12 - w * 0.035, 0], scale: [0.041 * limbW, 1, 0.041 * limbW], shade: 0.98,
-          })
-        }
-      } else if (p.outfit === 'hoodie') {
-        addPart(foreParts, new THREE.CylinderGeometry(1, 1, 0.1, 10, 1, true), p.wrap, {
-          pos: [0, -0.19, 0], scale: [0.042 * limbW, 1, 0.042 * limbW], shade: 0.9,
-        })
-      }
-      if (p.tattoos) {
-        addPart(foreParts, new THREE.CylinderGeometry(1, 1, 0.02, 10, 1, true), '#2e241f', { pos: [0, -0.08, 0], scale: [0.042 * limbW, 1, 0.042 * limbW], shade: 0.9 })
-      }
-      const fore = mergePart(foreParts, this.bodyMat)
-      elbow.add(fore)
-
-      const hand = new THREE.Group()
-      hand.position.y = -0.255
-      elbow.add(hand)
-      this.joints['hand' + S] = hand
-
-      const skin = p.outfit === 'hoodie' ? '#1b1c1e' : p.skin
-      const fistParts = []
-      addPart(fistParts, sphere(0.036, 9, 7), skin, { pos: [0, -0.038, 0.005], scale: [1.0, 1.1, 0.95], shade: 1.0 })
-      addPart(fistParts, box(0.068, 0.055, 0.07), skin, { pos: [0, -0.058, 0.005], shade: 0.96 })
-      for (let k = 0; k < 4; k++) {
-        addPart(fistParts, sphere(0.0145, 7, 5), p.skin2, { pos: [-0.025 + k * 0.0167, -0.083, 0.025], scale: [1, 1, 1], shade: 0.92 })
-      }
-      addPart(fistParts, capsule(0.015, 0.03, 7, 2), skin, { pos: [-0.033, -0.05, 0.018], rot: [0.2, 0, 0.6], shade: 0.96 })
-      const fist = mergePart(fistParts, this.bodyMat)
-      hand.add(fist)
-
-      const palmParts = []
-      addPart(palmParts, box(0.066, 0.078, 0.024), skin, { pos: [0, -0.045, 0.008], shade: 0.98 })
-      addPart(palmParts, sphere(0.033, 8, 6), skin, { pos: [0, -0.015, 0.006], scale: [1.0, 0.8, 0.8], shade: 1.0 })
-      for (let k = 0; k < 4; k++) {
-        addPart(palmParts, capsule(0.0105, 0.052, 6, 2), p.skin2, {
-          pos: [-0.024 + k * 0.016, -0.112, 0.006], rot: [0.1, 0, (k - 1.5) * 0.06], shade: 0.96,
-        })
-      }
-      addPart(palmParts, capsule(0.0125, 0.042, 6, 2), p.skin2, { pos: [-0.038, -0.062, 0.012], rot: [0.15, 0, 0.9], shade: 0.94 })
-      const palm = mergePart(palmParts, this.bodyMat)
-      hand.add(palm)
-
-      if (S === 'L') { this.fistL = fist; this.palmL = palm } else { this.fistR = fist; this.palmR = palm }
-
-      if (side === 1 && p.hasWeapon) {
-        const machete = makeMachete()
-        machete.position.set(0, -0.045, 0.02)
-        machete.rotation.z = 0.1
-        hand.add(machete)
-        this.weapon = machete
-        this.weaponMat = machete.userData.metalMat
-      }
-    }
-
-    // ---- legs ----
-    for (const side of [-1, 1]) {
-      const S = side === -1 ? 'L' : 'R'
-      const hip = new THREE.Group()
-      hip.position.set(side * 0.102, -0.035, 0)
-      hips.add(hip)
-      this.joints['hip' + S] = hip
-
-      const thighParts = []
-      addPart(thighParts, sphere(0.083 * limbW * (female ? 1.02 : 1), 10, 8), p.pants, { pos: [0, -0.01, 0], shade: 0.96 })
-      addPart(thighParts, capsule(0.071 * limbW, 0.27, 10, 3), p.pants, { pos: [0, -0.22, 0], shade: 0.98, aoY: 0.06 })
-      addPart(thighParts, sphere(0.059 * limbW, 9, 7), p.pants, { pos: [0, -0.425, 0], shade: 0.94 })
-      if (p.outfit === 'gi') {
-        addPart(thighParts, box(0.13, 0.11, 0.012), p.top, { pos: [0, -0.36, 0.062], shade: 0.9 })
-      }
-      const thigh = mergePart(thighParts, this.bodyMat)
-      hip.add(thigh)
-
-      const knee = new THREE.Group()
-      knee.position.y = -0.43
-      hip.add(knee)
-      this.joints['knee' + S] = knee
-
-      const shinParts = []
-      addPart(shinParts, capsule(0.055 * limbW, 0.24, 9, 3), p.pants, { pos: [0, -0.185, 0], shade: 0.98, aoY: 0.05 })
-      addPart(shinParts, sphere(0.047 * limbW, 9, 7), p.pants, { pos: [0, -0.11, -0.012], scale: [1, 1.3, 1], shade: 0.99 })
-      addPart(shinParts, sphere(0.034, 8, 6), p.skin, { pos: [0, -0.385, 0], shade: 0.94 })
-      if (p.outfit === 'blade' || p.outfit === 'thug') { /* noop */ }
-      if (p.bandana || p.outfit === 'hoodie') {
-        for (let w = 0; w < 2; w++) {
-          addPart(shinParts, new THREE.CylinderGeometry(1, 1, 0.024, 10, 1, true), p.wrap, {
-            pos: [0, -0.15 - w * 0.05, 0], scale: [0.057 * limbW, 1, 0.057 * limbW], shade: 0.9,
-          })
-        }
-      }
-      const shin = mergePart(shinParts, this.bodyMat)
-      knee.add(shin)
-
-      const foot = new THREE.Group()
-      foot.position.y = -0.405
-      knee.add(foot)
-      this.joints['foot' + S] = foot
-
-      const footParts = []
-      addPart(footParts, box(0.096, 0.048, 0.235), p.shoe, { pos: [0, -0.022, 0.055], shade: 0.95, aoY: 0.12 })
-      addPart(footParts, sphere(0.048, 10, 7), p.shoe, { pos: [0, -0.018, 0.15], scale: [1.0, 0.72, 1.05], shade: 1.0 })
-      addPart(footParts, box(0.1, 0.016, 0.245), p.sole, { pos: [0, -0.048, 0.055], shade: 0.9 })
-      addPart(footParts, box(0.06, 0.012, 0.07), p.sole, { pos: [0, 0.008, 0.04], shade: 1.0 })
-      const footMesh = mergePart(footParts, this.bodyMat)
-      foot.add(footMesh)
-    }
-
-    // shadow
-    const shadowMat = new THREE.MeshBasicMaterial({
-      map: CharacterModel.shadowTex, transparent: true, opacity: 0.62, depthWrite: false,
-      color: 0x000000, blending: THREE.NormalBlending,
-    })
-    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 0.95), shadowMat)
-    shadow.rotation.x = -Math.PI / 2
-    shadow.position.y = 0.015
-    shadow.renderOrder = 2
-    this.group.add(shadow)
-    this.shadow = shadow
-
-    this.height = 1.72 * this.scale
-    this._setStancePose()
-  }
-
-  static shadowTex = null
-  static init(tex) { CharacterModel.shadowTex = tex }
-
-  _setStancePose() {
-    this.stance = STANCES[this.stanceName] || STANCES.thug
-    for (const j of JOINTS) {
-      if (!this._pose[j]) this._pose[j] = [0, 0, 0]
-      this._pose[j] = [...this.stance[j]]
-    }
-    this._pose.hipY = this.stance.hipY
-  }
-
-  setStance(name) {
-    if (!STANCES[name]) return
-    this.stanceName = name
-    this._setStancePose()
-  }
-
-  setOpenHands(open) {
-    if (this.fistL) {
-      this.fistL.visible = !open
-      this.palmL.visible = open
-      this.fistR.visible = !open
-      this.palmR.visible = open
-    }
-    this.handsOpen = open
-  }
-
-  setWeaponVisible(v) {
-    if (this.weapon) this.weapon.visible = v
-  }
-
-  play(clip, { speed = 1, onDone = null } = {}) {
-    if (!clip) return
-    this.action = { clip, t: 0, speed, onDone, hands: clip.hands }
-    if (clip.hands === 'palm') this.setOpenHands(true)
-    else if (clip.hands === 'fist') this.setOpenHands(false)
-  }
-
-  stopAction() {
-    this.action = null
-    if (this.p.handsOpen) this.setOpenHands(true)
-    else this.setOpenHands(false)
-  }
-
-  get actionTime() { return this.action ? this.action.t : 0 }
-  get actionDuration() { return this.action ? this.action.clip.duration : 0 }
-
-  _sampleClip(clip, t) {
-    const frames = clip.frames
-    let a = frames[0], b = frames[frames.length - 1]
-    for (let i = 0; i < frames.length - 1; i++) {
-      if (t >= frames[i].t && t <= frames[i + 1].t) { a = frames[i]; b = frames[i + 1]; break }
-    }
-    const span = Math.max(0.0001, b.t - a.t)
-    const u = smoothstep(clamp((t - a.t) / span, 0, 1))
-    for (const j of JOINTS) {
-      const av = a.pose[j] || this.stance[j]
-      const bv = b.pose[j] || this.stance[j]
-      const out = this._clipPose[j] || (this._clipPose[j] = [0, 0, 0])
-      out[0] = lerp(av[0], bv[0], u)
-      out[1] = lerp(av[1], bv[1], u)
-      out[2] = lerp(av[2], bv[2], u)
-    }
-    this._clipPose.hipY = lerp(a.pose.hipY ?? this.stance.hipY, b.pose.hipY ?? this.stance.hipY, u)
-    return this._clipPose
-  }
-
-  _applyPoseImmediate() {
-    for (const j of JOINTS) {
-      const p = this._pose[j]
-      this.targetE.set(p[0], p[1], p[2])
-      this.targetQ.setFromEuler(this.targetE)
-      this.currentQ[j].copy(this.targetQ)
-      this.joints[j].quaternion.copy(this.targetQ)
-    }
-    this.joints.hips.position.y = this.baseHipY + (this._pose.hipY || 0)
-  }
-
-  hitReaction(dx = 0, dz = 0, force = 1) {
-    this.hitLeanX = clamp(this.hitLeanX + dx * force, -0.5, 0.5)
-    this.hitLeanZ = clamp(this.hitLeanZ + dz * force, -0.4, 0.4)
-    this.hitLeanV = Math.max(this.hitLeanV, force)
-  }
-
-  flash(color = 0xffffff, amount = 1) {
-    this.flashColor.set(color)
-    this.flashAmt = Math.max(this.flashAmt, amount)
-  }
-
-  setDead(side = 1) {
-    this.dead = true
-    this.deathT = 0
-    this.deathSide = side
-    this.action = null
-    this.setWeaponVisible(false)
-  }
-
-  update(dt, opts = {}) {
-    const time = opts.time || 0
-    const speed = opts.speed || 0
-    const moving = speed > 0.05
-    const blocking = !!opts.blocking
-    const base = this.stance
-
-    // start from stance
-    for (const j of JOINTS) {
-      const src = base[j]
-      const dst = this._pose[j]
-      dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2]
-    }
-    let hipY = base.hipY
-
-    // idle breathing
-    const breath = Math.sin(time * 1.7 + this.walkPhase) * 0.012
-    this._pose.chest[0] += breath
-    this._pose.head[1] += Math.sin(time * 0.7 + this.walkPhase) * 0.03
-    this._pose.shoulderL[2] += Math.sin(time * 1.1) * 0.012
-    this._pose.shoulderR[2] -= Math.sin(time * 1.1) * 0.012
-
-    // locomotion
-    if (moving) {
-      const amt = clamp(speed / 2.6, 0, 1)
-      this.walkPhase += dt * (4.2 + speed * 1.2)
-      const s = Math.sin(this.walkPhase)
-      const c = Math.cos(this.walkPhase)
-      this._pose.hipL[0] += s * 0.52 * amt
-      this._pose.hipR[0] += -s * 0.52 * amt
-      this._pose.kneeL[0] += (0.18 + Math.max(0, s) * 0.52) * amt
-      this._pose.kneeR[0] += (0.18 + Math.max(0, -s) * 0.52) * amt
-      this._pose.footL[0] += -s * 0.2 * amt
-      this._pose.footR[0] += s * 0.2 * amt
-      this._pose.shoulderL[0] += -s * 0.14 * amt
-      this._pose.shoulderR[0] += s * 0.14 * amt
-      this._pose.spine[0] += 0.05 * amt
-      this._pose.chest[1] += s * 0.035 * amt
-      hipY += Math.abs(Math.sin(this.walkPhase * 2)) * 0.022 * amt
-    }
-
-    // block blend
-    const blockTarget = blocking ? 1 : 0
-    this.blockWeight = damp(this.blockWeight, blockTarget, 18, dt)
-    if (this.blockWeight > 0.002) {
-      const w = this.blockWeight
-      for (const j of JOINTS) {
-        if (BLOCK_POSE[j]) {
-          const bp = BLOCK_POSE[j]
-          this._pose[j][0] = lerp(this._pose[j][0], bp[0], w)
-          this._pose[j][1] = lerp(this._pose[j][1], bp[1], w)
-          this._pose[j][2] = lerp(this._pose[j][2], bp[2], w)
-        }
-      }
-      hipY = lerp(hipY, BLOCK_POSE.hipY, w)
-    }
-
-    // action
-    if (this.action) {
-      const a = this.action
-      a.t += dt * a.speed
-      const clip = a.clip
-      const clipPose = this._sampleClip(clip, Math.min(a.t, clip.duration))
-      // blend in fast, out at the tail
-      let w = 1
-      if (a.t < 0.04) w = smoothstep(a.t / 0.04)
-      const tail = clip.duration - a.t
-      if (tail < 0.08) w = clamp(tail / 0.08, 0, 1) * w
-      w = clamp(w, 0, 1)
-      for (const j of JOINTS) {
-        const cp = clipPose[j]
-        this._pose[j][0] = lerp(this._pose[j][0], cp[0], w)
-        this._pose[j][1] = lerp(this._pose[j][1], cp[1], w)
-        this._pose[j][2] = lerp(this._pose[j][2], cp[2], w)
-      }
-      hipY = lerp(hipY, clipPose.hipY, w)
-      if (a.t >= clip.duration) {
-        const cb = a.onDone
-        this.action = null
-        if (cb) cb()
-        if (this.p.handsOpen) this.setOpenHands(true)
-        else this.setOpenHands(false)
-      }
-    }
-
-    // hit reaction
-    if (this.hitLeanV > 0.001) {
-      this.hitLeanV = damp(this.hitLeanV, 0, 10, dt)
-      const hx = this.hitLeanX * this.hitLeanV
-      const hz = this.hitLeanZ * this.hitLeanV
-      this._pose.chest[0] -= hx
-      this._pose.spine[0] -= hx * 0.5
-      this._pose.head[0] -= hx * 0.8
-      this._pose.chest[2] += hz
-      this._pose.head[2] += hz * 0.6
-      this.hitLeanX = damp(this.hitLeanX, 0, 8, dt)
-      this.hitLeanZ = damp(this.hitLeanZ, 0, 8, dt)
-    }
-
-    // death
-    if (this.dead) {
-      this.deathT += dt
-      const t = clamp(this.deathT / 0.72, 0, 1)
-      const e = 1 - Math.pow(1 - t, 3)
-      this.body.rotation.x = -1.48 * e * this.deathSide
-      this.body.rotation.z = 0.16 * e * this.deathSide
-      this.body.position.y = -0.03 * e
-      this.body.position.z = 0.06 * e * this.deathSide
-      for (const j of JOINTS) {
-        if (DEATH_POSE[j]) {
-          const dp = DEATH_POSE[j]
-          this._pose[j][0] = lerp(this._pose[j][0], dp[0], 0.2)
-          this._pose[j][1] = lerp(this._pose[j][1], dp[1], 0.2)
-          this._pose[j][2] = lerp(this._pose[j][2], dp[2], 0.2)
-        }
-      }
-    }
-
-    // apply quaternions
-    const lambda = this.action ? 36 : 26
-    const alpha = 1 - Math.exp(-lambda * dt)
-    for (const j of JOINTS) {
-      const p = this._pose[j]
-      this.targetE.set(p[0], p[1], p[2])
-      this.targetQ.setFromEuler(this.targetE)
-      this.currentQ[j].slerp(this.targetQ, alpha)
-      this.joints[j].quaternion.copy(this.currentQ[j])
-    }
-    this.joints.hips.position.y = damp(this.joints.hips.position.y, this.baseHipY + hipY, 18, dt)
-
-    // flash decay
-    if (this.flashAmt > 0.001) {
-      this.flashAmt = Math.max(0, this.flashAmt - dt * 5.2)
-      this.bodyMat.emissive.copy(this.flashColor).multiplyScalar(this.flashAmt * 0.9)
-      if (this.weaponMat) {
-        this.weaponMat.emissive.copy(this.flashColor).multiplyScalar(this.flashAmt * 0.7)
-      }
-    } else if (this.flashAmt !== 0) {
-      this.flashAmt = 0
-      this.bodyMat.emissive.setRGB(0, 0, 0)
-      if (this.weaponMat) this.weaponMat.emissive.setRGB(0, 0, 0)
-    }
-
-    // shadow
-    if (this.shadow) {
-      const s = this.dead ? 1.15 : 1
-      this.shadow.scale.setScalar(s)
-      this.shadow.material.opacity = this.dead ? 0.45 : 0.62
+      this.body.rotation.z = damp(this.body.rotation.z, 0, 8, dt);
+      this.body.rotation.x = damp(this.body.rotation.x, 0, 8, dt);
     }
   }
 
-  chestWorld(out = new THREE.Vector3()) {
-    return this.chestRef.getWorldPosition(out)
-  }
+  setWeaponGlow(v) { this.weaponGlow = Math.max(this.weaponGlow || 0, v); }
 
-  headWorld(out = new THREE.Vector3()) {
-    return this.headRef.getWorldPosition(out)
-  }
-
-  handWorld(side, out = new THREE.Vector3()) {
-    return this.joints['hand' + side].getWorldPosition(out)
-  }
-
-  spawnGhost(scene, color = 0x8ce9ff, opacity = 0.22) {
-    const ghost = this.body.clone(true)
-    const mat = new THREE.MeshBasicMaterial({
-      color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending,
-    })
-    ghost.traverse((o) => { if (o.isMesh) { o.material = mat; o.castShadow = false } })
-    ghost.position.copy(this.group.position)
-    ghost.rotation.copy(this.group.rotation)
-    ghost.scale.copy(this.group.scale)
-    ghost.position.y += 0.001
-    scene.add(ghost)
-    return { obj: ghost, mat, life: 0, max: 0.28 }
+  getHandPosition(side = 'R', target = new THREE.Vector3()) {
+    const hand = side === 'R' ? this.handR : this.handL;
+    return hand.getWorldPosition(target);
   }
 
   dispose() {
-    this.group.traverse((o) => {
-      if (o.isMesh) {
-        o.geometry?.dispose?.()
-        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose?.())
-        else o.material?.dispose?.()
-      }
-    })
+    // shared geometry stays cached; materials are per fighter
+    for (const m of Object.values(this.mats)) m.dispose?.();
   }
 }
+
+/* radial soft shadow texture */
+let shadowTexture;
+function makeShadowTexture() {
+  if (shadowTexture) return shadowTexture;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(64, 64, 8, 64, 64, 62);
+  grd.addColorStop(0, 'rgba(0,0,0,0.95)');
+  grd.addColorStop(0.55, 'rgba(0,0,0,0.5)');
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 128, 128);
+  shadowTexture = new THREE.CanvasTexture(c);
+  return shadowTexture;
+}
+
+export const CHARACTER_PRESETS = {
+  lin: {
+    palette: 'lin', outfit: 'wingchun', hair: 'ponytail', headband: false, weapon: null,
+    name: 'LIN', style: 'WING CHUN', maxHp: 120, speed: 3.55,
+  },
+  kenta: {
+    palette: 'kenta', outfit: 'gi', hair: 'short', headband: true, weapon: null,
+    name: 'KENTA', style: 'KYOKUSHIN KARATE', maxHp: 132, speed: 3.2,
+  },
+  thug: {
+    palette: 'thug', outfit: 'tank', hair: 'short', weapon: null,
+    name: 'THUG', style: 'STREET', maxHp: 34, speed: 2.75,
+  },
+  machete: {
+    palette: 'machete', outfit: 'hoodie', hair: 'hood', mask: true, weapon: 'machete',
+    name: 'MACHETE', style: 'BUTCHER', maxHp: 38, speed: 2.85,
+  },
+  bruiser: {
+    palette: 'bruiser', outfit: 'tank', hair: 'bald', beard: true, weapon: null,
+    name: 'BRUISER', style: 'BRAWLER', maxHp: 58, speed: 2.45, scale: 1.12,
+  },
+  enforcer: {
+    palette: 'enforcer', outfit: 'hoodie', hair: 'bandana', mask: true, weapon: 'machete',
+    name: 'THE BUTCHER', style: 'ENFORCER', maxHp: 90, speed: 2.95, scale: 1.08,
+  },
+};
