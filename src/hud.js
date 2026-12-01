@@ -44,6 +44,19 @@ export class HUD {
     this.hintTimer = 16;
     this.hintFaded = false;
     this._lastObjective = '';
+    // Cache HUD writes. DOM writes force style/layout work, so only touch them
+    // when a displayed value actually changes.
+    this._speedText = '';
+    this._gearText = '';
+    this._healthShown = -1;
+    this._healthLow = null;
+    this._compassLeft = -1;
+    this._compassDistText = '';
+    this._compassRift = null;
+    this._compassLabels = ['', '', ''];
+    this._fearShown = -1;
+    this._damageShown = -1;
+    this._staticShown = -1;
   }
 
   show() {
@@ -72,12 +85,22 @@ export class HUD {
 
   updateCompass(angle, distance, isRift, heading = 0) {
     const norm = ((angle + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
-    const left = clamp(50 + (norm / Math.PI) * 48, 2, 98);
-    this.el.compassTarget.style.left = `${left}%`;
-    this.el.compassDist.textContent = distance < 1000
+    const left = Math.round(clamp(50 + (norm / Math.PI) * 48, 2, 98) * 10) / 10;
+    if (left !== this._compassLeft) {
+      this._compassLeft = left;
+      this.el.compassTarget.style.left = `${left}%`;
+    }
+    const distText = distance < 1000
       ? `${Math.max(0, Math.round(distance))} M ${isRift ? '· RIFT' : '· SIGNAL'}`
       : '—';
-    this.el.compass.classList.toggle('target-rift', !!isRift);
+    if (distText !== this._compassDistText) {
+      this._compassDistText = distText;
+      this.el.compassDist.textContent = distText;
+    }
+    if (isRift !== this._compassRift) {
+      this._compassRift = isRift;
+      this.el.compass.classList.toggle('target-rift', !!isRift);
+    }
 
     const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
     const toLabel = (yaw) => {
@@ -85,21 +108,41 @@ export class HUD {
       const idx = Math.round(((bearing % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / (Math.PI / 4)) % 8;
       return dirs[idx];
     };
-    this.el.compassLabels[0].textContent = toLabel(heading + Math.PI / 2);
-    this.el.compassLabels[1].textContent = toLabel(heading);
-    this.el.compassLabels[2].textContent = toLabel(heading - Math.PI / 2);
+    const labels = [toLabel(heading + Math.PI / 2), toLabel(heading), toLabel(heading - Math.PI / 2)];
+    for (let i = 0; i < labels.length; i++) {
+      if (labels[i] !== this._compassLabels[i]) {
+        this._compassLabels[i] = labels[i];
+        this.el.compassLabels[i].textContent = labels[i];
+      }
+    }
   }
 
   setSpeed(kmh, reverse, offRoad) {
-    this.el.speed.textContent = String(Math.round(kmh)).padStart(3, '0');
-    this.el.gear.textContent = reverse ? '4WD · REVERSE' : offRoad ? '4WD · DEEP SNOW' : '4WD · DRIVE';
+    const speed = String(Math.round(kmh)).padStart(3, '0');
+    if (speed !== this._speedText) {
+      this._speedText = speed;
+      this.el.speed.textContent = speed;
+    }
+    const gear = reverse ? '4WD · REVERSE' : offRoad ? '4WD · DEEP SNOW' : '4WD · DRIVE';
+    if (gear !== this._gearText) {
+      this._gearText = gear;
+      this.el.gear.textContent = gear;
+    }
   }
 
   setHealth(value) {
     const v = clamp(value, 0, 100);
-    this.el.healthFill.style.width = `${v}%`;
-    this.el.healthNum.textContent = `${Math.round(v)}%`;
-    this.el.vitals.classList.toggle('low', v <= 35);
+    const rounded = Math.round(v);
+    if (rounded !== this._healthShown) {
+      this._healthShown = rounded;
+      this.el.healthFill.style.width = `${rounded}%`;
+      this.el.healthNum.textContent = `${rounded}%`;
+    }
+    const low = v <= 35;
+    if (low !== this._healthLow) {
+      this._healthLow = low;
+      this.el.vitals.classList.toggle('low', low);
+    }
   }
 
   radio(text, opts = {}) {
@@ -121,12 +164,20 @@ export class HUD {
   flashDamage(strength = 0.7) {
     this.damage = clamp(Math.max(this.damage, strength), 0, 1);
     this.staticFlash = Math.max(this.staticFlash, 0.6);
-    this.el.damage.style.opacity = String(this.damage * 0.95);
+    const shown = Math.round(this.damage * 50) / 50;
+    if (shown !== this._damageShown) {
+      this._damageShown = shown;
+      this.el.damage.style.opacity = String(shown * 0.95);
+    }
   }
 
   setFear(value) {
     this.fearLevel = clamp(value, 0, 1);
-    this.el.fear.style.opacity = String(this.fearLevel * 0.72);
+    const shown = Math.round(this.fearLevel * 50) / 50;
+    if (shown !== this._fearShown) {
+      this._fearShown = shown;
+      this.el.fear.style.opacity = String(shown * 0.72);
+    }
   }
 
   flashStatic(strength = 0.4) {
@@ -192,10 +243,18 @@ export class HUD {
 
     if (this.damage > 0) {
       this.damage = Math.max(0, this.damage - dt * 1.5);
-      this.el.damage.style.opacity = String(this.damage * 0.95);
+      const shown = Math.round(this.damage * 50) / 50;
+      if (shown !== this._damageShown) {
+        this._damageShown = shown;
+        this.el.damage.style.opacity = String(shown * 0.95);
+      }
     }
     this.staticFlash = Math.max(0, this.staticFlash - dt * 1.2);
-    this.el.static.style.opacity = String(0.5 + this.staticFlash * 0.9);
+    const staticShown = Math.round((0.5 + this.staticFlash * 0.9) * 50) / 50;
+    if (staticShown !== this._staticShown) {
+      this._staticShown = staticShown;
+      this.el.static.style.opacity = String(staticShown);
+    }
 
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;

@@ -53,10 +53,37 @@ experience; on-screen driving controls appear on phones and other touch devices.
 Touch devices get steer-left, steer-right, brake, and throttle buttons. Headphones
 are recommended.
 
+### Mobile performance
+
+The game profiles the device at boot and picks a starting budget instead of
+waiting for the first jank. It also keeps sampling frame time and steps down one
+tier when needed. Add `?quality=high` to force full quality or `?quality=low` to
+force the performance mode.
+
+| Budget | Pixel ratio | Post FX | Shadows | Snow | Forest |
+| --- | --- | --- | --- | --- | --- |
+| High | up to 1.5× | full resolution | 1024², every frame | 3200 | 620 trees |
+| Balanced (phones) | 1.0× | 0.85× resolution | 512², every other frame | 1800 | 560 trees |
+| Low | 0.85× | off | off | 900 | 500 trees |
+
+Other mobile-first changes:
+
+- Dynamic light count is reduced per tier; only headlights, tail glow and the
+  moon remain on weak devices.
+- The car body is merged by material, cutting its draw calls by roughly 60. In
+  the test scene that took the high tier from 275 to 138 scene draw calls.
+- Static forest, rocks, posts and reflectors use instanced meshes.
+- Only the active portion of the snow buffer is simulated and uploaded.
+- Road-distance lookups use a spatial grid instead of scanning all road samples.
+- HUD DOM writes are cached, audio automations run at 12 Hz, and hot update
+  paths reuse vectors instead of allocating each frame.
+
+The layout follows guidance from the [MDN WebGL best practices](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/WebGL_best_practices),
+[web.dev rendering performance](https://web.dev/articles/rendering-performance) and
+[web.dev JavaScript execution](https://web.dev/articles/optimize-javascript-execution)
+articles.
+
 ### Notes
 
-- The renderer automatically reduces post-processing, then shadows and cinematic
-  effects, if the frame rate stays low. Add `?quality=high` to force full quality
-  or `?quality=low` to force the performance mode.
 - Screenshots of the current build are in [`screenshots/`](./screenshots).
 

@@ -184,27 +184,28 @@ export class AudioEngine {
     if (!this.ready || this.muted) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
-    const speed = state.speed || 0;
-    const speedNorm = Math.min(1, speed / 33);
-
-    // engine pitch / loudness
-    const throttle = state.throttle || 0;
-    const baseFreq = 40 + speedNorm * 82 + throttle * 7;
-    this.engineOscA.frequency.setTargetAtTime(baseFreq + 2, t, 0.08);
-    this.engineOscB.frequency.setTargetAtTime(baseFreq * 0.5, t, 0.08);
-    this.engineLP.frequency.setTargetAtTime(300 + speedNorm * 900 + throttle * 120, t, 0.1);
-    this.engineGain.gain.setTargetAtTime(0.018 + speedNorm * 0.075 + throttle * 0.016, t, 0.12);
-    this.engineLfo.frequency.setTargetAtTime(6 + speedNorm * 26, t, 0.2);
-
-    // wind grows with speed
-    this.windGain.gain.setTargetAtTime(0.1 + speedNorm * 0.09, t, 0.3);
-    this.windFilter.frequency.setTargetAtTime(500 + speedNorm * 900, t, 0.3);
-
-    // dread drone
     const fear = state.fear || 0;
-    this.droneGain.gain.setTargetAtTime(0.018 + fear * 0.07, t, 0.4);
-    for (const d of this.drones) {
-      d.lp.frequency.setTargetAtTime(180 + fear * 420, t, 0.5);
+
+    // AudioParam automation crosses into the audio thread. 12 updates/second is
+    // plenty for a smoothed engine and avoids doing it on every render frame.
+    this._paramClock = (this._paramClock || 0) + dt;
+    if (this._paramClock >= 0.08) {
+      this._paramClock = 0;
+      const speed = state.speed || 0;
+      const speedNorm = Math.min(1, speed / 33);
+      const throttle = state.throttle || 0;
+      const baseFreq = 40 + speedNorm * 82 + throttle * 7;
+      this.engineOscA.frequency.setTargetAtTime(baseFreq + 2, t, 0.08);
+      this.engineOscB.frequency.setTargetAtTime(baseFreq * 0.5, t, 0.08);
+      this.engineLP.frequency.setTargetAtTime(300 + speedNorm * 900 + throttle * 120, t, 0.1);
+      this.engineGain.gain.setTargetAtTime(0.018 + speedNorm * 0.075 + throttle * 0.016, t, 0.12);
+      this.engineLfo.frequency.setTargetAtTime(6 + speedNorm * 26, t, 0.2);
+      this.windGain.gain.setTargetAtTime(0.1 + speedNorm * 0.09, t, 0.3);
+      this.windFilter.frequency.setTargetAtTime(500 + speedNorm * 900, t, 0.3);
+      this.droneGain.gain.setTargetAtTime(0.018 + fear * 0.07, t, 0.4);
+      for (const d of this.drones) {
+        d.lp.frequency.setTargetAtTime(180 + fear * 420, t, 0.5);
+      }
     }
 
     // heartbeat
