@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clamp, damp, lerp, terrainHeight } from './util.js';
 
 const HEADLIGHT_WARM = 0xfff0d2;
@@ -61,6 +62,8 @@ export class Car {
     this.trackIndex = 0;
     this.lastTrack = new THREE.Vector2();
     this.shake = 0;
+    this._trackWorld = new THREE.Vector3();
+    this._exhaustWorld = new THREE.Vector3();
 
     this.group = new THREE.Group();
     this.group.rotation.order = 'YXZ';
@@ -132,14 +135,17 @@ export class Car {
 
   _buildBody() {
     const m = this.mats;
+    // The body is rigid, so merge every piece that shares a material. This
+    // cuts roughly 60 draw calls from the car without changing its silhouette.
+    const batches = new Map();
     const add = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(x, y, z);
       mesh.rotation.set(rx, ry, rz);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      this.body.add(mesh);
-      return mesh;
+      mesh.updateMatrix();
+      let parts = batches.get(mat);
+      if (!parts) batches.set(mat, parts = []);
+      parts.push({ geo, matrix: mesh.matrix.clone() });
     };
 
     // main hull
@@ -241,6 +247,32 @@ export class Car {
     for (const side of [-1, 1]) {
       for (const z of [-1.44, 1.36]) {
         add(rounded(0.16, 0.18, 1.0, 0.05), m.trim, side * 1.01, 0.66, z);
+      }
+    }
+
+    for (const [mat, parts] of batches) {
+      const geos = parts.map(({ geo, matrix }) => {
+        const g = geo.index ? geo.toNonIndexed() : geo.clone();
+        return g.applyMatrix4(matrix);
+      });
+      const merged = mergeGeometries(geos, false);
+      if (merged) {
+        for (const geo of geos) geo.dispose();
+        for (const { geo } of parts) geo.dispose();
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        this.body.add(mesh);
+      } else {
+        // Keep the car visible even if a future geometry is non-indexable.
+        for (const { geo, matrix } of parts) {
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.matrixAutoUpdate = false;
+          mesh.matrix.copy(matrix);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          this.body.add(mesh);
+        }
       }
     }
 
@@ -403,24 +435,24 @@ export class Car {
     }
 
     // faint cabin fill + taillight wash on the snow behind
-    const fill = new THREE.PointLight(0x9fc0da, 9, 14, 1.8);
-    fill.position.set(0, 3.6, 1.4);
-    this.group.add(fill);
-    const rim = new THREE.PointLight(0x8fb4d0, 4, 8, 2);
-    rim.position.set(0, 1.6, 4.4);
-    this.group.add(rim);
-    const tailLight = new THREE.PointLight(0xff2a14, 2.6, 6, 2);
-    tailLight.position.set(0, 0.9, 2.55);
-    this.group.add(tailLight);
+    this.fillLight = new THREE.PointLight(0x9fc0da, 9, 14, 1.8);
+    this.fillLight.position.set(0, 3.6, 1.4);
+    this.group.add(this.fillLight);
+    this.rimLight = new THREE.PointLight(0x8fb4d0, 4, 8, 2);
+    this.rimLight.position.set(0, 1.6, 4.4);
+    this.group.add(this.rimLight);
+    this.tailLight = new THREE.PointLight(0xff2a14, 2.6, 6, 2);
+    this.tailLight.position.set(0, 0.9, 2.55);
+    this.group.add(this.tailLight);
 
     // cold moon-rim that reveals the car's silhouette from behind
     const rimTarget = new THREE.Object3D();
     rimTarget.position.set(0, 1.1, 0);
     this.group.add(rimTarget);
-    const rimSpot = new THREE.SpotLight(0x9cc6e8, 120, 20, 0.9, 0.95, 1.5);
-    rimSpot.position.set(0, 7.5, 7.5);
-    rimSpot.target = rimTarget;
-    this.group.add(rimSpot);
+    this.rimSpot = new THREE.SpotLight(0x9cc6e8, 120, 20, 0.9, 0.95, 1.5);
+    this.rimSpot.position.set(0, 7.5, 7.5);
+    this.rimSpot.target = rimTarget;
+    this.group.add(this.rimSpot);
   }
 
   _buildTracks() {
@@ -507,7 +539,7 @@ export class Car {
       d.timer = throttle > 0 ? 0.18 : 0.65;
       const i = d.index;
       d.index = (d.index + 1) % this.exhaustCount;
-      const p = this.group.localToWorld(new THREE.Vector3(-0.55, 0.34, 2.28));
+      const p = this.group.localToWorld(this._exhaustWorld.set(-0.55, 0.34, 2.28));
       const f = this.forwardVector;
       arr[i * 3] = p.x;
       arr[i * 3 + 1] = p.y;
@@ -530,8 +562,25 @@ export class Car {
     d.scale.set(1, 1, 1);
     d.updateMatrix();
     this.tracks.setMatrixAt(this.trackIndex, d.matrix);
-    this.tracks.instanceMatrix.needsUpdate = true;
+    // Upload only the instances that changed, not all 900 tire tracks. Let the
+    // renderer clear the range after upload so two wheels in one frame both send.
+    if (this.tracks.visible) {
+      const attr = this.tracks.instanceMatrix;
+      attr.addUpdateRange(this.trackIndex * 16, 16);
+      attr.needsUpdate = true;
+    }
     this.trackIndex = (this.trackIndex + 1) % this.trackCount;
+  }
+
+  setQuality(tier) {
+    this.qualityTier = tier;
+    // Headlight spots are gameplay-critical. Fill/rim vanity lights are not.
+    this.rimSpot.visible = tier < 1;
+    this.fillLight.visible = tier < 1;
+    this.rimLight.visible = tier < 1;
+    this.tailLight.visible = tier < 2;
+    this.tracks.visible = tier < 2;
+    this.exhaust.visible = tier < 2;
   }
 
   get forwardVector() {
@@ -663,7 +712,7 @@ export class Car {
 
     // ----- tire tracks --------------------------------------------------
     if (Math.abs(this.longSpeed) > 1.2) {
-      const wheelWorld = new THREE.Vector3();
+      const wheelWorld = this._trackWorld;
       const rearOffset = 1.36;
       this._lastTrackPos = this._lastTrackPos || {};
       for (const side of [-1, 1]) {
@@ -672,10 +721,12 @@ export class Car {
           0,
           this.pos.z - newFwd.z * rearOffset + newRight.z * side * 1.0
         );
-        const last = this._lastTrackPos[side] || { x: 9999, z: 9999 };
+        let last = this._lastTrackPos[side];
+        if (!last) last = this._lastTrackPos[side] = { x: 9999, z: 9999 };
         if (Math.hypot(wheelWorld.x - last.x, wheelWorld.z - last.z) > 0.72) {
           this.dropTrack(wheelWorld.x, wheelWorld.z);
-          this._lastTrackPos[side] = { x: wheelWorld.x, z: wheelWorld.z };
+          last.x = wheelWorld.x;
+          last.z = wheelWorld.z;
         }
       }
     }

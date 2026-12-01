@@ -7,6 +7,15 @@ import { HUD } from './hud.js';
 import { AudioEngine } from './audio.js';
 import { clamp, damp, lerp, formatTime } from './util.js';
 
+// Three practical quality levels. The low tier deliberately drops the most
+// expensive mobile costs first: post-processing, shadows, light count and
+// particle density. Geometry stays instanced so draw calls remain low.
+const QUALITY_PROFILES = [
+  { label: 'HIGH', pixelRatio: 1.5, postScale: 1, shadows: true, shadowEvery: 1, snow: 3200 },
+  { label: 'BALANCED', pixelRatio: 1.0, postScale: 0.85, shadows: true, shadowEvery: 2, snow: 1800 },
+  { label: 'LOW', pixelRatio: 0.85, postScale: 0, shadows: false, shadowEvery: 0, snow: 900 }
+];
+
 class Game {
   constructor() {
     this.el = {
@@ -36,12 +45,16 @@ class Game {
     this._tmp = new THREE.Vector3();
     this._tmp2 = new THREE.Vector3();
     this._shakeTime = 0;
+    this._frame = 0;
 
     const params = new URLSearchParams(window.location.search);
-    this.qualityLocked = params.get('quality') === 'high' || params.get('quality') === 'low';
-    this.qualityTier = params.get('quality') === 'low' ? 2 : 0;
+    const forced = params.get('quality');
+    this.qualityLocked = forced === 'high' || forced === 'low';
+    this.qualityTier = forced === 'low' ? 2 : forced === 'high' ? 0 : this._detectQualityTier();
+    this.qualityProfile = QUALITY_PROFILES[this.qualityTier];
     this._perfTime = 0;
     this._perfFrames = 0;
+    this._qualityCooldown = 2.5;
 
     this._initRenderer();
     this._initScene();
@@ -56,16 +69,38 @@ class Game {
     window.__game = this;
   }
 
+  // Start weak devices on a cheaper tier instead of waiting for jank. This uses
+  // hints only (never fingerprints): coarse pointer, screen size, RAM and cores.
+  _detectQualityTier() {
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    const memory = Number(navigator.deviceMemory) || 8;
+    const cores = Number(navigator.hardwareConcurrency) || 8;
+    const screenWidth = window.screen?.width || window.innerWidth;
+    const shortSide = Math.min(screenWidth, window.screen?.height || window.innerHeight);
+    // Screen width is the useful phone/tablet signal. A 1280x720 laptop has a
+    // short side but is still a desktop, so height alone must not demote it.
+    const mobile = coarse || screenWidth <= 820;
+
+    if (mobile) {
+      if (memory <= 3 || cores <= 3 || shortSide <= 360) return 2;
+      return 1;
+    }
+    if (memory <= 2 || cores <= 2) return 1;
+    return 0;
+  }
+
   _initRenderer() {
+    const tier = this.qualityTier;
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: tier === 0,
       powerPreference: 'high-performance',
       stencil: false
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, QUALITY_PROFILES[0].pixelRatio));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = tier < 2;
+    this.renderer.shadowMap.type = tier === 0 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = tier === 0;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.04;
     this.el.stage.appendChild(this.renderer.domElement);
@@ -77,10 +112,11 @@ class Game {
     this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 700);
     this.scene.add(this.camera);
 
-    this.world = new World(this.scene, this.renderer);
+    this.world = new World(this.scene, this.renderer, this.qualityTier);
     this.car = new Car(this.scene, this.world);
     this.creature = new Creature(this.scene, this.world);
     this.effects = new Effects(this.renderer, this.scene, this.camera);
+    this.effects.setPostEnabled(this.qualityTier < 2);
     this.effects.setSize(window.innerWidth, window.innerHeight);
 
     this.camera.position.set(this.car.pos.x + 8, this.car.pos.y + 4, this.car.pos.z + 8);
@@ -338,32 +374,35 @@ class Game {
   _applyQuality() {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const base = Math.min(window.devicePixelRatio || 1, 1.35);
     const tier = this.qualityTier;
+    const profile = QUALITY_PROFILES[tier];
+    this.qualityProfile = profile;
+    const base = window.devicePixelRatio || 1;
+    const pixelRatio = Math.min(base, profile.pixelRatio);
 
-    this.renderer.shadowMap.enabled = tier < 2;
-    this.renderer.setPixelRatio(tier === 2 ? Math.min(base, 1) : base);
+    this.renderer.shadowMap.enabled = profile.shadows;
+    this.renderer.shadowMap.autoUpdate = profile.shadowEvery === 1;
+    if (profile.shadows) this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(w, h);
 
-    if (tier === 0) {
-      this.effects.composer.setPixelRatio(this.renderer.getPixelRatio());
-      this.effects.setPostEnabled(true);
-    } else if (tier === 1) {
-      // Keep the cinematic grade but halve the cost of the bloom buffers.
-      this.effects.composer.setPixelRatio(Math.max(0.55, this.renderer.getPixelRatio() * 0.62));
-      this.effects.setPostEnabled(true);
-    } else {
-      this.effects.setPostEnabled(false);
-    }
+    this.world.setQuality(tier);
+    this.car.setQuality(tier);
+
+    this.effects.setPostEnabled(tier < 2);
+    this.effects.setPixelRatio(Math.max(0.7, pixelRatio * profile.postScale));
     this.effects.setSize(w, h);
   }
 
   _trackPerformance(rawDt) {
     if (this.qualityLocked || this.qualityTier >= 2 || document.hidden) return;
-    // Ignore tab-away pauses and one-off compile hitches.
-    if (rawDt > 0.5) {
-      this._perfTime = 0;
-      this._perfFrames = 0;
+    // Ignore tab-away pauses, shader compilation and physical warm-up.
+    if (rawDt > 0.5 || this._qualityCooldown > 0) {
+      if (rawDt > 0.5) {
+        this._perfTime = 0;
+        this._perfFrames = 0;
+      }
+      this._qualityCooldown -= rawDt;
       return;
     }
     this._perfTime += rawDt;
@@ -373,8 +412,10 @@ class Game {
     const fps = this._perfFrames / this._perfTime;
     this._perfTime = 0;
     this._perfFrames = 0;
-    if (fps < 26) {
+    const threshold = this.qualityTier === 0 ? 38 : 27;
+    if (fps < threshold) {
       this.qualityTier++;
+      this._qualityCooldown = 2.5;
       this._applyQuality();
       if (this.qualityTier >= 2) {
         this.hud.toast('LOW-POWER MODE · VISUAL EFFECTS REDUCED', 3.5);
@@ -648,10 +689,16 @@ class Game {
   _loop() {
     requestAnimationFrame(this._loop);
     const rawDt = this.clock.getDelta();
+    this._frame++;
     this._trackPerformance(rawDt);
     const dt = Math.min(rawDt, 0.05);
     this.time += dt;
     this.camTime += dt;
+
+    // Balanced mode refreshes the moving moon shadow every other frame.
+    if (this.qualityProfile.shadowEvery === 2 && this._frame % 2 === 0) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
     if (this.state === 'title') {
       this.world.update(dt, this.time, this.car.pos, this.car);

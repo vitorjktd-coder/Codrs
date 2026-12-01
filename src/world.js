@@ -153,9 +153,9 @@ function makeSignTexture() {
   return tex;
 }
 
-function makePlanetTexture() {
-  const w = 1024;
-  const h = 512;
+function makePlanetTexture(qualityTier = 0) {
+  const w = qualityTier === 0 ? 1024 : 512;
+  const h = w / 2;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -328,6 +328,7 @@ function buildPortalMaterial() {
 export class Snowfall {
   constructor(scene, count = 2400) {
     this.count = count;
+    this.activeCount = count;
     this.focus = new THREE.Vector3();
     const positions = new Float32Array(count * 3);
     this.speeds = new Float32Array(count);
@@ -358,12 +359,17 @@ export class Snowfall {
     scene.add(this.points);
   }
 
+  setDensity(count) {
+    this.activeCount = Math.max(0, Math.min(this.count, Math.round(count)));
+    this.points.geometry.setDrawRange(0, this.activeCount);
+  }
+
   update(dt, time, focus) {
     this.focus.copy(focus);
     const arr = this.positions;
     const windX = 1.4 + Math.sin(time * 0.32) * 1.1;
     const windZ = Math.cos(time * 0.21) * 0.9;
-    for (let i = 0; i < this.count; i++) {
+    for (let i = 0; i < this.activeCount; i++) {
       const i3 = i * 3;
       const phase = this.phases[i];
       arr[i3] += (windX + Math.sin(time * 1.7 + phase) * 0.7) * dt;
@@ -375,14 +381,18 @@ export class Snowfall {
       if (arr[i3 + 2] - focus.z < -60) arr[i3 + 2] += 120;
       if (arr[i3 + 1] < -1) arr[i3 + 1] += 30;
     }
-    this.points.geometry.attributes.position.needsUpdate = true;
+    const pos = this.points.geometry.attributes.position;
+    pos.clearUpdateRanges();
+    if (this.activeCount > 0) pos.addUpdateRange(0, this.activeCount * 3);
+    pos.needsUpdate = true;
   }
 }
 
 export class World {
-  constructor(scene, renderer) {
+  constructor(scene, renderer, qualityTier = 0) {
     this.scene = scene;
     this.renderer = renderer;
+    this.qualityTier = qualityTier;
     this.rng = mulberry32(1337);
     this.colliders = [];
     this.shards = [];
@@ -405,10 +415,12 @@ export class World {
         this.roadSamples.push(new THREE.Vector2(Math.cos(aa) * rr, Math.sin(aa) * rr));
       }
     }
+    this._buildRoadGrid();
 
     // --- ground ----------------------------------------------------------
-    const { map, normalMap } = makeSnowTextures(renderer);
-    const groundGeo = new THREE.PlaneGeometry(340, 340, 190, 190);
+    const { map, normalMap } = makeSnowTextures(renderer, qualityTier);
+    const groundSegments = qualityTier === 0 ? 190 : qualityTier === 1 ? 150 : 118;
+    const groundGeo = new THREE.PlaneGeometry(340, 340, groundSegments, groundSegments);
     groundGeo.rotateX(-Math.PI / 2);
     const gpos = groundGeo.attributes.position;
     for (let i = 0; i < gpos.count; i++) {
@@ -499,6 +511,7 @@ export class World {
       postCount
     );
     this.posts.castShadow = true;
+    this.postCount = postCount;
     for (let i = 0; i < postCount; i++) {
       const t = (i / postCount) * TAU;
       const p = roadPoint(t);
@@ -630,6 +643,7 @@ export class World {
       placed++;
     }
     this.pines.count = placed;
+    this.treePlaced = placed;
     scene.add(this.pines);
 
     // dead trees
@@ -657,6 +671,7 @@ export class World {
       dp++;
     }
     this.deadTrees.count = dp;
+    this.deadPlaced = dp;
     scene.add(this.deadTrees);
 
     // rocks / snow boulders
@@ -686,6 +701,7 @@ export class World {
       this.rocks.setMatrixAt(i, dummy.matrix);
       if (s > 0.7) this.colliders.push({ x, z, r: s * 1.05, type: 'rock' });
     }
+    this.rockPlaced = rockCount;
     scene.add(this.rocks);
 
     // --- sky, planet, moonlight -----------------------------------------
@@ -696,7 +712,7 @@ export class World {
     const planetMat = new THREE.ShaderMaterial({
       fog: false,
       uniforms: {
-        uMap: { value: makePlanetTexture() },
+        uMap: { value: makePlanetTexture(this.qualityTier) },
         uSun: { value: new THREE.Vector3(-0.52, 0.46, 0.72).normalize() }
       },
       vertexShader: /* glsl */ `
@@ -728,7 +744,8 @@ export class World {
         }
       `
     });
-    const planet = new THREE.Mesh(new THREE.SphereGeometry(25, 48, 32), planetMat);
+    const planetDetail = this.qualityTier === 0 ? [48, 32] : this.qualityTier === 1 ? [32, 20] : [24, 14];
+    const planet = new THREE.Mesh(new THREE.SphereGeometry(25, planetDetail[0], planetDetail[1]), planetMat);
     planet.position.set(-252, 30, 34);
     scene.add(planet);
     this.planet = planet;
@@ -757,14 +774,16 @@ export class World {
 
     this.moonLight = new THREE.DirectionalLight(0xa9c6e8, 0.62);
     this.moonLight.position.set(-70, 90, -60);
-    this.moonLight.castShadow = true;
-    this.moonLight.shadow.mapSize.set(1024, 1024);
+    this.moonLight.castShadow = this.qualityTier < 2;
+    const shadowSize = this.qualityTier === 0 ? 1024 : 512;
+    const shadowExtent = this.qualityTier === 0 ? 55 : 44;
+    this.moonLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.moonLight.shadow.camera.near = 1;
     this.moonLight.shadow.camera.far = 260;
-    this.moonLight.shadow.camera.left = -55;
-    this.moonLight.shadow.camera.right = 55;
-    this.moonLight.shadow.camera.top = 55;
-    this.moonLight.shadow.camera.bottom = -55;
+    this.moonLight.shadow.camera.left = -shadowExtent;
+    this.moonLight.shadow.camera.right = shadowExtent;
+    this.moonLight.shadow.camera.top = shadowExtent;
+    this.moonLight.shadow.camera.bottom = -shadowExtent;
     this.moonLight.shadow.bias = -0.0009;
     this.moonLight.shadow.normalBias = 0.04;
     scene.add(this.moonLight);
@@ -794,6 +813,7 @@ export class World {
 
     // --- snowfall --------------------------------------------------------
     this.snowfall = new Snowfall(scene, 3200);
+    this.snowfall.setDensity(this.qualityTier === 0 ? 3200 : this.qualityTier === 1 ? 1800 : 900);
 
     // --- eyes in the treeline -------------------------------------------
     const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff2b1c, fog: true });
@@ -1041,16 +1061,65 @@ export class World {
   }
 
   roadDist(x, z) {
+    const cell = this.roadGridCell;
+    const cx = Math.floor(x / cell);
+    const cz = Math.floor(z / cell);
     let best = 1e9;
-    for (const p of this.roadSamples) {
-      const d = (p.x - x) * (p.x - x) + (p.y - z) * (p.y - z);
-      if (d < best) best = d;
+    // All gameplay thresholds are below 9 m, so a 3x3 neighbourhood is exact
+    // wherever the answer matters. Far away, the sentinel is enough.
+    for (let oz = -1; oz <= 1; oz++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const bucket = this.roadGrid.get((cx + ox + 512) * 2048 + (cz + oz + 512));
+        if (!bucket) continue;
+        for (const p of bucket) {
+          const dx = p.x - x;
+          const dz = p.y - z;
+          const d = dx * dx + dz * dz;
+          if (d < best) best = d;
+        }
+      }
     }
-    return Math.sqrt(best);
+    return best === 1e9 ? cell * 2 : Math.sqrt(best);
   }
 
   heightAt(x, z) {
     return terrainHeight(x, z);
+  }
+
+  _buildRoadGrid() {
+    const cell = 12;
+    this.roadGrid = new Map();
+    for (const p of this.roadSamples) {
+      const key = (Math.floor(p.x / cell) + 512) * 2048 + (Math.floor(p.y / cell) + 512);
+      let bucket = this.roadGrid.get(key);
+      if (!bucket) this.roadGrid.set(key, bucket = []);
+      bucket.push(p);
+    }
+    this.roadGridCell = cell;
+  }
+
+  // Apply the visual budget without rebuilding the world. Dropping instance
+  // counts and dynamic lights is cheaper than recompiling the whole scene.
+  setQuality(tier) {
+    this.qualityTier = tier;
+    if (!this.pines) return;
+    this.snowfall.setDensity(tier === 0 ? 3200 : tier === 1 ? 1800 : 900);
+
+    // Only trim the outer tree ring: its instances have no colliders, so
+    // nothing becomes an invisible obstacle. Dead trees and rocks all collide.
+    this.pines.count = tier === 0 ? this.treePlaced : tier === 1 ? Math.min(this.treePlaced, 560) : Math.min(this.treePlaced, 500);
+    this.posts.count = tier === 0 ? this.postCount : tier === 1 ? Math.min(this.postCount, 72) : Math.min(this.postCount, 54);
+    this.reflectors.count = this.posts.count;
+
+    this.moonLight.castShadow = tier < 2;
+    this.pines.castShadow = tier < 2;
+    this.deadTrees.castShadow = tier < 2;
+    this.rocks.castShadow = tier < 2;
+    this.posts.castShadow = tier < 2;
+    this.ground.receiveShadow = tier < 2;
+    this.shards.forEach((s) => { s.light.visible = tier < 1; });
+    this.riftLight.visible = tier < 1;
+    this.mistLayers.forEach((m, i) => { m.visible = tier < 1 || i === 0; });
   }
 
   activateRift() {
@@ -1086,17 +1155,13 @@ export class World {
     this.portalMat.uniforms.uActive.value = act;
     this.portal.rotation.z = elapsed * 0.06;
     if (car) {
-      this.portal.parent.updateMatrixWorld();
-      const dir = new THREE.Vector3(car.pos.x - 0, 0, car.pos.z - 0);
-      const targetYaw = Math.atan2(dir.x, dir.z);
+      const targetYaw = Math.atan2(car.pos.x, car.pos.z);
       this.portal.rotation.y = lerp(this.portal.rotation.y, targetYaw, 1 - Math.exp(-dt * 1.2));
     }
     this.riftBeam.material.opacity = act * (0.05 + Math.sin(elapsed * 0.7) * 0.012);
     this.riftLight.intensity = act * (45 + Math.sin(elapsed * 2.3) * 10);
     this.groundRing.material.opacity = 0.12 + act * (0.4 + Math.sin(elapsed * 1.7) * 0.13);
     this.groundRing.rotation.z += dt * (0.1 + act * 0.5);
-    this.runeMats = this.runeMats || [];
-    void this.runeMats;
 
     for (let i = 0; i < this.eyes.length; i++) {
       const e = this.eyes[i];

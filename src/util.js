@@ -59,8 +59,10 @@ function fbm(x, y, octaves = 4) {
   return total;
 }
 
-export function makeSnowTextures(renderer) {
-  const size = 512;
+export function makeSnowTextures(renderer, qualityTier = 0) {
+  // Smaller generated textures cut upload size and memory on phones. The road
+  // and ground use the same maps, so 256 px still reads well under fog.
+  const size = qualityTier === 0 ? 512 : qualityTier === 1 ? 384 : 256;
   const height = new Float32Array(size * size);
   let min = 1e9;
   let max = -1e9;
@@ -117,7 +119,7 @@ export function makeSnowTextures(renderer) {
   }
   nctx.putImageData(normalImage, 0, 0);
 
-  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const maxAniso = Math.min(qualityTier === 0 ? 8 : qualityTier === 1 ? 4 : 2, renderer.capabilities.getMaxAnisotropy());
   const map = new THREE.CanvasTexture(colorCanvas);
   map.wrapS = map.wrapT = THREE.RepeatWrapping;
   map.repeat.set(120, 120);

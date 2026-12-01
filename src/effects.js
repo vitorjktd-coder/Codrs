@@ -102,15 +102,37 @@ export class Effects {
     this.output = new OutputPass();
     this.composer.addPass(this.output);
     this.postEnabled = true;
+    this.composerPixelRatio = 1;
+    this._width = window.innerWidth;
+    this._height = window.innerHeight;
+    this._lastComposerSize = '';
   }
 
   setPostEnabled(enabled) {
+    const changed = this.postEnabled !== enabled;
     this.postEnabled = enabled;
+    if (enabled && changed) this._resizeComposer();
+  }
+
+  setPixelRatio(ratio) {
+    this.composerPixelRatio = ratio;
+    if (this.postEnabled) this._resizeComposer();
   }
 
   setSize(w, h) {
-    this.composer.setSize(w, h);
+    this._width = w;
+    this._height = h;
     this.grade.uniforms.uResolution.value.set(w, h);
+    if (this.postEnabled) this._resizeComposer();
+  }
+
+  // Skip allocating full-resolution render targets when post-processing is off.
+  _resizeComposer() {
+    const key = `${this._width}x${this._height}@${this.composerPixelRatio}`;
+    if (key === this._lastComposerSize) return;
+    this._lastComposerSize = key;
+    this.composer.setPixelRatio(this.composerPixelRatio);
+    this.composer.setSize(this._width, this._height);
   }
 
   update(time, damage, fear, cold = 0.5) {
