@@ -542,8 +542,10 @@ export class Game {
 
     if (this.state === 'title') {
       this.updateTitle(raw);
+      this.audio.update(raw, 0.1);
     } else if (this.state === 'paused') {
-      // frozen frame
+      // frozen frame, but the corridor keeps breathing
+      this.audio.update(raw, 0.1);
     } else {
       let sim = raw;
       if (this.hitstop > 0) {
@@ -1187,6 +1189,7 @@ export class Game {
       this.endTimer = 1.5;
       this.endShown = false;
       this.audio.setPlaying(false);
+      this.audio.defeat();
       this.ui.setSlow(false);
       this.ui.toast('YOU FELL', 'THE CORRIDOR KEEPS ITS DEAD');
     }
@@ -1378,7 +1381,7 @@ export class Game {
       const chest = p.model.chest.getWorldPosition(new THREE.Vector3());
       this.effects.slash(chest, { scale: 2.2, color: 0xffb090 });
       this.ui.slash();
-      this.audio.clang();
+      this.audio.slash();
     }
     this.damagePlayer(def.dmg * e.damageScale, e, def);
   }
