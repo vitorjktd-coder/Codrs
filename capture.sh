@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 PROJECT_DIR="$(pwd -P)"
 : "${CAPTURE_URL:?Set CAPTURE_URL to the running preview URL.}"
 : "${CAPTURE_DIR:?Set CAPTURE_DIR to a directory outside the project.}"
-: "${RUNTIME_DIR:?RUNTIME_DIR is required.}"
+RUNTIME_DIR="${RUNTIME_DIR:-${OMGITHUB_RUNTIME_DIR:-}}"
+export RUNTIME_DIR
 
 case "$CAPTURE_DIR" in
   "$PROJECT_DIR"|"$PROJECT_DIR"/*)

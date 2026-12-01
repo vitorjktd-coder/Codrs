@@ -41,7 +41,15 @@ else
       break
     fi
   done
-  if [[ "$needs_build" == false && -d src ]] && [[ -n "$(find src -type f -newer "$DIST_DIR/index.html" -print -quit)" ]]; then
+  if [[ "$needs_build" == false ]]; then
+    for dir in src public; do
+      if [[ -d "$dir" && -n "$(find "$dir" -type f -newer "$DIST_DIR/index.html" -print -quit)" ]]; then
+        needs_build=true
+        break
+      fi
+    done
+  fi
+  if [[ "$needs_build" == false && ! -d "$DIST_DIR/assets" ]]; then
     needs_build=true
   fi
 fi

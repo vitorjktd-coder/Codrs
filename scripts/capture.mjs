@@ -41,11 +41,13 @@ try {
   process.exit(75);
 }
 
-try {
-  const { instrument } = requireRuntime(join(runtime, 'scripts/wip-screenshots.cjs'));
-  instrument({ chromium });
-} catch (error) {
-  console.error('WIP screenshot instrumentation unavailable:', error.message);
+if (runtime) {
+  try {
+    const { instrument } = requireRuntime(join(runtime, 'scripts/wip-screenshots.cjs'));
+    instrument({ chromium });
+  } catch (error) {
+    console.error('WIP screenshot instrumentation unavailable:', error.message);
+  }
 }
 
 let config;
@@ -79,8 +81,8 @@ const noise = (value) => {
 };
 
 const views = [
-  { name: 'desktop', width: 1440, height: 900, mobile: false, settle: 1400 },
-  { name: 'mobile', width: 390, height: 844, mobile: true, settle: 1600 },
+  { name: 'desktop', width: 1280, height: 800, mobile: false, settle: 3400 },
+  { name: 'mobile', width: 390, height: 844, mobile: true, settle: 3400 },
 ];
 
 let browser;
@@ -89,7 +91,19 @@ let exitCode = 0;
 try {
   const launchStart = performance.now();
   try {
-    browser = await chromium.launch({ ...config.browser.launchOptions, timeout: 30000 });
+    browser = await chromium.launch({
+      ...config.browser.launchOptions,
+      args: [
+        ...(config.browser.launchOptions?.args || []),
+        // A headed window that is partially offscreen can be treated as
+        // occluded and throttled to ~1 fps, freezing CSS animations and the
+        // game loop mid-capture.
+        '--disable-background-timer-throttling',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-renderer-backgrounding',
+      ],
+      timeout: 30000,
+    });
   } catch (error) {
     throw transient(`browser launch failed: ${error.message}`, error);
   }
@@ -107,6 +121,9 @@ try {
       throw transient(`could not open ${view.name} page: ${error.message}`, error);
     }
     page.setDefaultTimeout(30000);
+    // Background pages throttle requestAnimationFrame, which stalls
+    // Playwright's actionability checks. Keep the captured page foregrounded.
+    await page.bringToFront().catch(() => {});
 
     const failures = [];
     page.on('pageerror', (error) => failures.push(`pageerror: ${error.message}`));
@@ -142,29 +159,45 @@ try {
 
       try {
         await page.locator('#app').waitFor({ state: 'visible', timeout: 20000 });
-        await page.waitForFunction(() => document.fonts.status === 'loaded', null, { timeout: 20000 });
+        await page.waitForFunction(() => document.fonts.status === 'loaded', null, { timeout: 20000, polling: 100 });
         await page.locator('#loading').waitFor({ state: 'hidden', timeout: 20000 });
         await page.locator('#startBtn').waitFor({ state: 'visible', timeout: 20000 });
       } catch (error) {
         throw captureError(`${view.name} title screen did not render: ${error.message}`, 1, error);
       }
 
+      // Start the run through the real click handler. A synthetic click avoids
+      // Playwright's frame-based stability gate, which can stall on the
+      // continuously animated title screen even when the button is visible.
       try {
-        await page.locator('#startBtn').click({ timeout: 10000 });
+        const clicked = await page.evaluate(() => {
+          const button = document.getElementById('startBtn');
+          if (!button) return false;
+          button.click();
+          return true;
+        });
+        if (!clicked) throw new Error('start button is missing');
       } catch (error) {
-        const state = await page.evaluate(() => window.__game?.state).catch(() => null);
-        if (state !== 'playing') throw captureError(`${view.name} could not start the game: ${error.message}`, 1, error);
+        throw captureError(`${view.name} could not start the game: ${error.message}`, 1, error);
       }
 
       try {
-        await page.waitForFunction(() => window.__game?.state === 'playing', null, { timeout: 20000 });
+        await page.waitForFunction(() => window.__game?.state === 'playing', null, { timeout: 20000, polling: 100 });
         await page.waitForFunction(() => {
           const game = window.__game;
           return Boolean(game?.renderer?.info?.render?.calls > 0);
-        }, null, { timeout: 15000 });
+        }, null, { timeout: 15000, polling: 100 });
       } catch (error) {
         throw captureError(`${view.name} did not reach a rendered play state: ${error.message}`, 1, error);
       }
+
+      // The wave banner is a cosmetic intro card. Finish its animation so the
+      // evidence shows the corridor and fighters rather than a title overlay.
+      await page.evaluate(() => {
+        for (const animation of document.getElementById('waveBanner')?.getAnimations?.() || []) {
+          try { animation.finish(); } catch { /* ignore finished animations */ }
+        }
+      }).catch(() => {});
 
       await page.waitForTimeout(view.settle);
 
