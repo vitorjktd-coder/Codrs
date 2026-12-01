@@ -17,3 +17,46 @@
 - 🌍 [Create with OMGithub](https://go.ondev.store/).
 - 🧬 [Explore the remix source](https://github.com/vitorjktd-coder/Codrs).
 <!-- omgithub:readme:end -->
+
+## HOLLOW PINES — a winter horror
+
+December 1994. The highway is gone. There is only snow, pines, a radio that knows
+your name, and three red signal shards hidden in the trees. Recover all three,
+then drive into the rift at the centre of the ring before the thing in the woods
+reaches your car.
+
+A procedural Three.js driving horror game. No external assets, models, or audio
+files are downloaded at runtime.
+
+### Run
+
+```bash
+python3 -m http.server 3002
+```
+
+Open <http://localhost:3002/> in a WebGL-capable browser. Desktop is the primary
+experience; on-screen driving controls appear on phones and other touch devices.
+
+### Controls
+
+| Input | Action |
+| --- | --- |
+| `W` / `S` or arrows | Throttle / brake and reverse |
+| `A` / `D` or arrows | Steer |
+| `Space` | Handbrake drift |
+| `F` | Toggle headlights |
+| `C` | Chase / hood camera |
+| `Esc` | Pause |
+| `M` | Mute |
+| `R` | Restart (from pause or end screen) |
+
+Touch devices get steer-left, steer-right, brake, and throttle buttons. Headphones
+are recommended.
+
+### Notes
+
+- The renderer automatically reduces post-processing, then shadows and cinematic
+  effects, if the frame rate stays low. Add `?quality=high` to force full quality
+  or `?quality=low` to force the performance mode.
+- Screenshots of the current build are in [`screenshots/`](./screenshots).
+

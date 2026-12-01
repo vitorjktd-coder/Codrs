@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <title>HOLLOW PINES — a winter horror</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23050a0e'/%3E%3Cpath d='M32 8 L44 30 L38 30 L48 50 L16 50 L26 30 L20 30 Z' fill='%23dcecf6'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <div id="stage"></div>
+
+    <div id="fx-layer" aria-hidden="true">
+      <div class="letterbox letterbox-top"></div>
+      <div class="letterbox letterbox-bottom"></div>
+      <div id="damage-overlay"></div>
+      <div id="fear-overlay"></div>
+      <div id="frost-overlay"></div>
+      <div id="static-overlay"></div>
+    </div>
+
+    <header id="hud" class="hidden">
+      <div class="hud-top">
+        <div id="objective-block">
+          <div class="micro">OBJECTIVE <span id="mission-clock">04:12 AM</span></div>
+          <div id="objective-text">RECOVER THE SIGNAL SHARDS</div>
+          <div id="pips">
+            <i class="pip"></i><i class="pip"></i><i class="pip"></i>
+          </div>
+        </div>
+
+        <div id="compass">
+          <div class="compass-ticks"></div>
+          <div class="compass-labels">
+            <span>W</span><span>N</span><span>E</span>
+          </div>
+          <div id="compass-target">◆</div>
+          <div id="compass-dist">— m</div>
+        </div>
+
+        <div id="conditions">
+          <div class="micro">SECTOR <span>07</span></div>
+          <div id="temp">−24°C</div>
+          <div class="micro" id="radio-freq"><i class="pulse-dot"></i> 89.7 FM</div>
+        </div>
+      </div>
+
+      <div class="hud-bottom">
+        <div id="vitals">
+          <div class="micro">HULL INTEGRITY</div>
+          <div class="bar"><div id="health-fill"></div></div>
+          <div id="health-num">100</div>
+        </div>
+
+        <div id="speedo">
+          <div id="speed-wrap"><span id="speed">000</span><span class="speed-unit">KM/H</span></div>
+          <div id="gear">4WD · DRIVE</div>
+        </div>
+      </div>
+
+      <div id="radio-log">
+        <div id="radio-speaker"><i class="pulse-dot"></i> RADIO <span>89.7</span></div>
+        <div id="radio-text"></div>
+      </div>
+
+      <div id="toast"></div>
+      <div id="hint" class="micro">W A S D DRIVE &nbsp;·&nbsp; SPACE HANDBRAKE &nbsp;·&nbsp; F LIGHTS &nbsp;·&nbsp; C CAMERA &nbsp;·&nbsp; ESC PAUSE</div>
+
+      <div id="touch-controls" aria-hidden="true">
+        <div class="touch-pad touch-steer">
+          <button type="button" data-touch="left" aria-label="Steer left">◀</button>
+          <button type="button" data-touch="right" aria-label="Steer right">▶</button>
+        </div>
+        <div class="touch-pad touch-drive">
+          <button type="button" data-touch="brake" class="touch-brake" aria-label="Brake and reverse">BRK</button>
+          <button type="button" data-touch="gas" class="touch-gas" aria-label="Throttle">GO</button>
+        </div>
+      </div>
+    </header>
+
+    <section id="title-screen" class="screen">
+      <div class="screen-shade"></div>
+      <div class="title-content">
+        <div class="kicker"><span class="rule"></span> A WINTER HORROR <span class="rule"></span></div>
+        <h1>HOLLOW<br /><span>PINES</span></h1>
+        <div class="tagline">The road remembers you.</div>
+        <p class="intro">
+          December 1994. Three hours ago the highway stopped existing.<br />
+          Now there is only snow, pines, and a voice on the radio that knows your name.
+        </p>
+        <button id="start-btn">ENTER THE FOREST <span>↗</span></button>
+        <div class="controls-grid">
+          <div><b>W / S</b><span>Throttle · Brake</span></div>
+          <div><b>A / D</b><span>Steer</span></div>
+          <div><b>SPACE</b><span>Handbrake drift</span></div>
+          <div><b>F</b><span>Headlights</span></div>
+          <div><b>C</b><span>Chase / hood cam</span></div>
+          <div><b>ESC</b><span>Pause · M mute</span></div>
+        </div>
+        <div class="footnote">Headphones recommended · Touch controls on mobile · Nothing is saved after midnight</div>
+      </div>
+      <div class="title-meta">
+        <span>37° 14′ N — 00° 00′ E</span>
+        <span>FIELD TAPE 07</span>
+      </div>
+    </section>
+
+    <section id="pause-screen" class="screen hidden">
+      <div class="screen-shade heavy"></div>
+      <div class="pause-content">
+        <div class="kicker">SIGNAL SUSPENDED</div>
+        <h2>PAUSED</h2>
+        <p>The forest is still here. It is waiting for you to move first.</p>
+        <div class="key-hints">
+          <span><b>ESC</b> RESUME</span>
+          <span><b>M</b> MUTE</span>
+          <span><b>R</b> RESTART</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="end-screen" class="screen hidden">
+      <div class="screen-shade heavy"></div>
+      <div class="end-content">
+        <div class="kicker" id="end-kicker">SIGNAL TERMINATED</div>
+        <h2 id="end-title">THE FOREST<br />KEPT YOU</h2>
+        <p id="end-text">Your headlights went out somewhere between the pines. The radio kept playing.</p>
+        <div class="end-stats">
+          <div><span>TIME IN THE PINES</span><b id="stat-time">0:00</b></div>
+          <div><span>SHARDS RECOVERED</span><b id="stat-shards">0 / 3</b></div>
+          <div><span>DISTANCE DRIVEN</span><b id="stat-distance">0.0 km</b></div>
+          <div><span>HULL INTEGRITY</span><b id="stat-hull">100%</b></div>
+        </div>
+        <button id="restart-btn">DRIVE AGAIN <span>↻</span></button>
+        <div class="footnote">Press <b>R</b> to restart</div>
+      </div>
+    </section>
+
+    <div id="boot-error" class="hidden"></div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
