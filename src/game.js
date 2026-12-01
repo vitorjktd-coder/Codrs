@@ -35,12 +35,12 @@ const PLAYER_MOVES = {
   },
   karate: {
     light: [
-      { name: 'KIZAMI ZUKI', pose: 'kizami', dur: 0.33, active: 0.11, dmg: 11, range: 2.1, arc: 1.0, knock: 1.4, fx: 0.7, lunge: 2.2 },
-      { name: 'GYAKU ZUKI', pose: 'gyaku', dur: 0.37, active: 0.14, dmg: 13, range: 2.15, arc: 1.0, knock: 1.8, fx: 0.85, lunge: 2.4 },
-      { name: 'SHUTO UCHI', pose: 'shuto', dur: 0.42, active: 0.16, dmg: 15, range: 2.15, arc: 1.15, knock: 2.2, fx: 1.0, lunge: 2.3 },
+      { name: 'LEAD JAB', pose: 'kizami', dur: 0.33, active: 0.11, dmg: 11, range: 2.1, arc: 1.0, knock: 1.4, fx: 0.7, lunge: 2.2 },
+      { name: 'CROSS', pose: 'gyaku', dur: 0.37, active: 0.14, dmg: 13, range: 2.15, arc: 1.0, knock: 1.8, fx: 0.85, lunge: 2.4 },
+      { name: 'HOOK', pose: 'shuto', dur: 0.42, active: 0.16, dmg: 15, range: 2.15, arc: 1.15, knock: 2.2, fx: 1.0, lunge: 2.3 },
     ],
-    heavy: { name: 'MAWASHI GERI', pose: 'mawashi', dur: 0.74, active: 0.27, dmg: 26, range: 2.5, arc: 1.4, knock: 3.8, fx: 1.8, lunge: 2.2, heavy: true },
-    label: 'KARATE',
+    heavy: { name: 'HEAD KICK', pose: 'mawashi', dur: 0.74, active: 0.27, dmg: 26, range: 2.5, arc: 1.4, knock: 3.8, fx: 1.8, lunge: 2.2, heavy: true },
+    label: 'MMA',
   },
 };
 

@@ -23,6 +23,16 @@ const _center = new THREE.Vector3();
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const damp = (v, target, lambda, dt) => v + (target - v) * (1 - Math.exp(-lambda * dt));
 
+// Mixamo rigs differ only in their numeric bone suffixes, so strip the prefix
+// and trailing indices before comparing names across models.
+function normalizeBoneName(name) {
+  return name
+    .replace(/^mixamorig:?/i, '')
+    .replace(/_\d+(_\d+)*$/, '')
+    .replace(/[\s:_-]+/g, '')
+    .toLowerCase();
+}
+
 /* Attribution lives beside every GLB in public/models. */
 const VISUALS = {
   lin: {
@@ -41,12 +51,18 @@ const VISUALS = {
       Topmat: { color: 0x242028, roughness: 0.55, metalness: 0.12 },
     },
   },
-  kenta: {
-    file: 'kenta_fighter.glb',
-    height: 1.82,
-    attackRange: [0.72, 2.02],
-    maxMetalness: 0.2,
-    materials: {},
+  boyka: {
+    // Optimised from "Muay Thai Fighter" by Dakta.Grower.Nzl (CC BY), used as
+    // the Yuri Boyka likeness. 53k tris, two draw calls, two 1k textures.
+    file: 'boyka_fighter.glb',
+    height: 1.86,
+    rig: 'clip',
+    clipBank: 'thug',
+    maxMetalness: 0.12,
+    materials: {
+      Mat_Body: { roughness: 0.8, metalness: 0 },
+      Mat_Accessories: { roughness: 0.64, metalness: 0.04 },
+    },
   },
   thug: {
     file: 'thug_trim.glb',
@@ -99,7 +115,7 @@ function prepareSource(root, config) {
     // The fighters already have a soft blob shadow. Skinned shadow casting is
     // expensive with this many corridor lights, so keep it off.
     node.castShadow = false;
-    node.receiveShadow = true;
+    node.receiveShadow = false;
     node.frustumCulled = false;
     const mats = Array.isArray(node.material) ? node.material : [node.material];
     for (const material of mats) applyMaterialConfig(material, config);
@@ -125,7 +141,7 @@ function load(key) {
 }
 
 export function preloadCharacterVisuals() {
-  return Promise.all(['lin', 'kenta', 'thug'].map(load));
+  return Promise.all(['lin', 'boyka', 'thug'].map(load));
 }
 
 export function preloadCharacterVisual(key) {
@@ -161,7 +177,7 @@ class CharacterVisual {
     this.model.traverse((node) => {
       if (!node.isMesh) return;
       node.castShadow = false;
-      node.receiveShadow = true;
+      node.receiveShadow = false;
       node.frustumCulled = false;
       if (Array.isArray(node.material)) {
         node.material = node.material.map((material) => this.cloneMaterial(material));
@@ -171,6 +187,15 @@ class CharacterVisual {
     });
 
     this.collectBones();
+
+    // Bones are still in their bind pose here, before any action plays. These
+    // rest rotations are the target side of the clip-bank retarget.
+    this.restRotations = new Map();
+    this.model.traverse((node) => {
+      if (!node.isBone) return;
+      const key = normalizeBoneName(node.name);
+      if (!this.restRotations.has(key)) this.restRotations.set(key, node.quaternion.clone());
+    });
 
     // Normalise the bind pose into a 1.7–1.9 m fighter with feet on the floor.
     this.model.updateMatrixWorld(true);
@@ -287,6 +312,7 @@ class CharacterVisual {
       this.hitAction = this.makeOneShot(find(/^Hit$/i));
       if (this.idleAction) this.idleAction.setEffectiveWeight(1);
       this.mixer.update(0);
+      if (this.config.clipBank) this.mountClipBank(this.config.clipBank);
       return;
     }
 
@@ -304,6 +330,112 @@ class CharacterVisual {
     this.attackAction.time = 0;
     this.attackAction.setEffectiveWeight(0);
     this.mixer.update(0);
+  }
+
+  mountClipBank(key) {
+    load(key).then((gltf) => {
+      if (!gltf || !this.model || this.clipBankMounted) return;
+      this.clipBankMounted = true;
+      const clips = gltf.animations || [];
+      const find = (pattern) => clips.find((clip) => pattern.test(clip.name));
+      const walk = find(/^Walking$/i);
+      const run = find(/^Running$/i);
+      const punch1 = find(/^Boxing_1$/i);
+      const punch2 = find(/^Boxing_2$/i);
+      const kick = find(/^Kick_1$/i) || find(/^Kick_2$/i);
+      const hit = find(/^Hit$/i);
+
+      // The source skeletons share Mixamo-style names but not the same bind
+      // orientation (the thug's hips are rotated 90°). Retargeting needs each
+      // clip rotation expressed relative to its source bind pose and then
+      // rebased onto this model's bind pose, otherwise the whole fighter tips
+      // over as soon as a retargeted clip plays.
+      const sourceRest = new Map();
+      gltf.scene?.traverse((node) => {
+        if (!node.isBone) return;
+        const key = normalizeBoneName(node.name);
+        if (!sourceRest.has(key)) sourceRest.set(key, node.quaternion.clone());
+      });
+
+      // These long clips contain several strikes. Crop each action around the
+      // strike that matches the gameplay pose, so the impact frame lands near
+      // the move's active window instead of flashing through the whole combo.
+      const slice = (clip, name, start, end) => {
+        if (!clip) return null;
+        const fps = 30;
+        const cut = THREE.AnimationUtils.subclip(
+          clip,
+          name,
+          Math.max(0, Math.round(start * fps)),
+          Math.min(Math.round(clip.duration * fps), Math.round(end * fps)),
+          fps,
+        );
+        cut.name = name;
+        return cut;
+      };
+
+      if (walk && !this.walkAction) this.walkAction = this.makeLoopAction(this.retargetClip(walk, 'Walk', sourceRest));
+      if (run && !this.runAction) this.runAction = this.makeLoopAction(this.retargetClip(run, 'Run', sourceRest));
+      const lead = this.retargetClip(punch1, 'Punch', sourceRest);
+      const cross = this.retargetClip(punch1, 'Cross', sourceRest);
+      const hook = this.retargetClip(punch2, 'Hook', sourceRest);
+      const kickClip = this.retargetClip(kick, 'Kick', sourceRest);
+      if (lead && !this.punchAction) this.punchAction = this.makeOneShot(slice(lead, 'Punch', 0.20, 0.68));
+      if (cross && !this.punch2Action) this.punch2Action = this.makeOneShot(slice(cross, 'Cross', 0.37, 0.87));
+      if (hook) this.hookAction = this.makeOneShot(slice(hook, 'Hook', 0.45, 0.95));
+      if (kickClip) this.kickAction = this.makeOneShot(slice(kickClip, 'Kick', 0.29, 1.19));
+      if (hit && !this.hitAction) {
+        const hitClip = this.retargetClip(hit, 'Hit', sourceRest);
+        this.hitAction = this.makeOneShot(slice(hitClip, 'Hit', 0.05, 0.65));
+      }
+    });
+  }
+
+  buildBoneNameMap() {
+    if (this.boneNameMap) return this.boneNameMap;
+    const map = new Map();
+    this.model.traverse((node) => {
+      if (node.isBone) map.set(normalizeBoneName(node.name), node.name);
+    });
+    this.boneNameMap = map;
+    return map;
+  }
+
+  // Copies rotation tracks from a Mixamo clip onto this rig. Translation and
+  // scale tracks are dropped so differently sized bind poses cannot drift.
+  // Each rotation is rebased from the source bind pose to this rig's bind pose.
+  retargetClip(source, name, sourceRest) {
+    if (!source) return null;
+    const map = this.buildBoneNameMap();
+    const tracks = [];
+    for (const track of source.tracks) {
+      const dot = track.name.lastIndexOf('.');
+      if (dot < 0) continue;
+      if (track.name.slice(dot + 1) !== 'quaternion') continue;
+      const boneKey = normalizeBoneName(track.name.slice(0, dot));
+      const target = map.get(boneKey);
+      if (!target) continue;
+      const clone = track.clone();
+      const srcRest = sourceRest?.get(boneKey);
+      const dstRest = this.restRotations?.get(boneKey);
+      if (srcRest && dstRest) {
+        const inverseSource = srcRest.clone().invert();
+        const q = new THREE.Quaternion();
+        const values = clone.values;
+        for (let i = 0; i < values.length; i += 4) {
+          q.set(values[i], values[i + 1], values[i + 2], values[i + 3]);
+          q.premultiply(inverseSource).premultiply(dstRest);
+          values[i] = q.x;
+          values[i + 1] = q.y;
+          values[i + 2] = q.z;
+          values[i + 3] = q.w;
+        }
+      }
+      clone.name = `${target}.quaternion`;
+      tracks.push(clone);
+    }
+    if (tracks.length < 8) return null;
+    return new THREE.AnimationClip(name, source.duration, tracks);
   }
 
   makeLoopAction(clip) {
@@ -392,8 +524,16 @@ class CharacterVisual {
   updateClipRig(dt, ctx, state, speed, striking) {
     const isBruiser = this.fighter.characterKey === 'bruiser';
     let active = null;
-    if (striking) active = (isBruiser && this.punch2Action) || this.punchAction;
-    else if (state === 'hit' && this.hitAction) active = this.hitAction;
+    if (striking) {
+      const pose = ctx.attackPose || '';
+      if (this.kickAction && /mawashi|kick|heavy|ger[iy]/i.test(pose)) active = this.kickAction;
+      else if (isBruiser && this.punch2Action) active = this.punch2Action;
+      else if (pose === 'gyaku') active = this.punch2Action || this.punchAction;
+      else if (pose === 'shuto') active = this.hookAction || this.punch2Action || this.punchAction;
+      else active = this.punchAction || this.punch2Action;
+    } else if (state === 'hit' && this.hitAction) {
+      active = this.hitAction;
+    }
 
     const target = active
       ? null
@@ -406,7 +546,7 @@ class CharacterVisual {
     if (this.walkAction) this.walkAction.timeScale = 0.85 + speed * 0.5;
     if (this.runAction) this.runAction.timeScale = 0.9 + Math.max(0, speed - 0.6) * 1.2;
 
-    for (const action of [this.punchAction, this.punch2Action, this.hitAction]) {
+    for (const action of [this.punchAction, this.punch2Action, this.hookAction, this.kickAction, this.hitAction]) {
       if (!action || action === active) continue;
       action.setEffectiveWeight(0);
       action.paused = true;

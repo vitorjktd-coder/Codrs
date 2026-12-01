@@ -1155,8 +1155,8 @@ export const CHARACTER_PRESETS = {
     name: 'LIN', style: 'WING CHUN', maxHp: 120, speed: 3.55, visual: 'lin',
   },
   kenta: {
-    palette: 'kenta', outfit: 'gi', hair: 'short', headband: true, weapon: null,
-    name: 'KENTA', style: 'KYOKUSHIN KARATE', maxHp: 132, speed: 3.2, visual: 'kenta',
+    palette: 'kenta', outfit: 'gi', hair: 'short', headband: false, weapon: null,
+    name: 'YURI BOYKA', style: 'UNDISPUTED · MMA', maxHp: 132, speed: 3.25, visual: 'boyka',
   },
   thug: {
     palette: 'thug', outfit: 'tank', hair: 'short', weapon: null, visual: 'thug',

@@ -1,0 +1,29 @@
+{
+  "uid": "d094305526b44297bf66183c67e243aa",
+  "name": "Muay Thai Fighter",
+  "author": "Dakta.Grower.Nzl",
+  "authorUrl": "https://sketchfab.com/Dakta.Grower.Nzl",
+  "license": "CC Attribution",
+  "licenseUrl": null,
+  "modelUrl": "https://sketchfab.com/3d-models/none-d094305526b44297bf66183c67e243aa",
+  "thumbnailUrl": "https://media.sketchfab.com/models/d094305526b44297bf66183c67e243aa/thumbnails/770313947aaa44c986204b69e4c70fd9/7b8e7ea67577445cbdcce10cf481900d.jpeg",
+  "glbBytes": 16879392,
+  "faceCount": 178693,
+  "vertexCount": 129978,
+  "textureCount": 3,
+  "textureMaxResolution": 2048,
+  "animationCount": 1,
+  "animations": [
+    {
+      "uid": "e7ead61531be4bf6a9af794284329362",
+      "name": "mixamo.com",
+      "url": "https://media.sketchfab.com/models/d094305526b44297bf66183c67e243aa/09dc4f94b91146d8818580e89baebb1f/animations/e7ead61531be4bf6a9af794284329362.bin.gz",
+      "size": 80568,
+      "duration": 4.333,
+      "isLoop": false,
+      "isEnabled": true,
+      "createdAt": "2025-02-26T21:44:34.988793",
+      "updatedAt": "2025-02-26T21:44:34.988809"
+    }
+  ]
+}
