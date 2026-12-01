@@ -94,7 +94,7 @@ export class Input {
       e.preventDefault();
       e.stopPropagation();
       this.stickPointer = e.pointerId;
-      zone.setPointerCapture?.(e.pointerId);
+      this.capturePointer(zone, e.pointerId);
       setFromEvent(e);
       this.anyGesture?.();
     });
@@ -123,7 +123,7 @@ export class Input {
         btn.classList.add('press');
         if (action === 'block') this.blockTouch = true;
         else this.queue(action);
-        btn.setPointerCapture?.(e.pointerId);
+        this.capturePointer(btn, e.pointerId);
       });
       const up = (e) => {
         e.preventDefault();
@@ -134,6 +134,33 @@ export class Input {
       btn.addEventListener('pointercancel', up);
       btn.addEventListener('pointerleave', (e) => { if (e.buttons === 0) up(e); });
     });
+  }
+
+  capturePointer(el, pointerId) {
+    try {
+      el.setPointerCapture?.(pointerId);
+    } catch {
+      // Synthetic pointers and some browsers reject capture; the control
+      // still works without it.
+    }
+  }
+
+  // Drops held keys, stick deflection and buffered presses. Called when a run
+  // starts, pauses, resumes or quits so no stale attack fires later.
+  reset() {
+    this.keys.clear();
+    this.blockKey = false;
+    this.blockTouch = false;
+    this.stickX = 0;
+    this.stickY = 0;
+    this.stickPointer = null;
+    this.orbitDX = 0;
+    this.orbitDY = 0;
+    this.dragging = false;
+    for (const action of Object.keys(this.pressed)) this.pressed[action] = 0;
+    const knob = document.getElementById('stickKnob');
+    if (knob) knob.style.transform = '';
+    document.querySelectorAll('.act.press').forEach((btn) => btn.classList.remove('press'));
   }
 
   queue(action) {

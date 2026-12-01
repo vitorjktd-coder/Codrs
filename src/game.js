@@ -260,6 +260,7 @@ export class Game {
     this.selected = key;
     this.removeTitle();
     this.clearRun();
+    this.input.reset();
     this.state = 'playing';
     this.time = 0;
     this.score = 0;
@@ -308,11 +309,8 @@ export class Game {
   clearRun() {
     for (const e of this.entities) {
       if (!e || !e.model) continue;
+      this.disposeEnemyUI(e);
       this.scene.remove(e.model.root);
-      if (e.warning) this.scene.remove(e.warning);
-      if (e.hpBar) {
-        this.scene.remove(e.hpBar.group);
-      }
       e.model.dispose();
     }
     this.entities = [];
@@ -326,6 +324,7 @@ export class Game {
   }
 
   quitToTitle() {
+    this.input.reset();
     this.clearRun();
     this.ui.hideModals();
     this.state = 'title';
@@ -346,14 +345,13 @@ export class Game {
       this.ui.showPause({ wave: this.wave, waves: WAVES.length, score: this.score, bestCombo: this.bestCombo });
       this.audio.setPlaying(false);
       this.audio.ui();
-      this.input.keys.clear();
-      this.input.blockKey = false;
-      this.input.blockTouch = false;
+      this.input.reset();
     } else if (this.state === 'paused') {
       this.state = 'playing';
       this.ui.hidePause();
       this.audio.setPlaying(true);
       this.audio.ui();
+      this.input.reset();
     }
   }
 
@@ -420,6 +418,21 @@ export class Game {
     group.visible = false;
     e.model.root.add(group);
     e.hpBar = { group, bg, fill };
+  }
+
+  disposeEnemyUI(e) {
+    if (e.warning) {
+      e.warning.parent?.remove(e.warning);
+      e.warning.material?.dispose();
+      e.warning = null;
+    }
+    if (e.hpBar) {
+      const { group, bg, fill } = e.hpBar;
+      group.parent?.remove(group);
+      bg?.material?.dispose();
+      fill?.material?.dispose();
+      e.hpBar = null;
+    }
   }
 
   makeTargetRing() {
@@ -1521,8 +1534,8 @@ export class Game {
       e.model.root.position.y -= dt * 0.35;
       if (t > 3.4) {
         e.removed = true;
+        this.disposeEnemyUI(e);
         this.scene.remove(e.model.root);
-        if (e.hpBar) this.scene.remove(e.hpBar.group);
         e.model.dispose();
       }
     }

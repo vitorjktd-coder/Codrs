@@ -652,6 +652,17 @@ class CharacterVisual {
       this.rotateBone(this.bones.rightForeArm, X_AXIS, -0.85);
       this.rotateBone(this.bones.leftArm, X_AXIS, 0.35);
       this.rotateBone(this.bones.rightArm, X_AXIS, 0.35);
+    } else if (state === 'victory') {
+      // The shared clip bank has no celebration clip, so layer a raised-arm
+      // salute over the idle pose for the win screen.
+      const pump = 0.5 + 0.5 * Math.sin(this.time * 2.8);
+      const raise = 1.55 + pump * 0.22;
+      this.rotateBone(this.bones.leftArm, Z_AXIS, raise);
+      this.rotateBone(this.bones.rightArm, Z_AXIS, -raise);
+      this.rotateBone(this.bones.leftForeArm, X_AXIS, -0.5);
+      this.rotateBone(this.bones.rightForeArm, X_AXIS, -0.5);
+      this.rotateBone(this.bones.spine2, X_AXIS, -0.07);
+      this.rotateBone(this.bones.head, X_AXIS, 0.05);
     }
 
     const leanTarget = state === 'dodge' ? -0.22 : 0;
