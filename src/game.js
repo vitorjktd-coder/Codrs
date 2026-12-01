@@ -185,6 +185,7 @@ export class Game {
     for (const key of ['wingchun', 'karate']) {
       const preset = CHARACTER_PRESETS[key === 'wingchun' ? 'lin' : 'kenta'];
       const model = new FighterModel(preset);
+      model.characterKey = key === 'wingchun' ? 'lin' : 'kenta';
       model.root.position.set(positions[key], 0, 11.6);
       model.root.rotation.y = 0;
       this.scene.add(model.root);
@@ -368,6 +369,7 @@ export class Game {
   createEntity(presetKey, team, x, z, yaw) {
     const preset = CHARACTER_PRESETS[presetKey];
     const model = new FighterModel(preset);
+    model.characterKey = presetKey;
     model.root.position.set(x, 0, z);
     model.root.rotation.y = yaw;
     const hpScale = team === 'enemy' ? 1 + Math.max(0, this.wave - 1) * 0.09 : 1;

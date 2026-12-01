@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { attachCharacterVisual } from './character_visuals.js';
 
 /* ============================================================
    Procedural fighters: low-cost anatomical rigs, layered
@@ -707,6 +708,8 @@ export class FighterModel {
     this.mats = makeMaterials(pal);
     this.flashMats = Object.values(this.mats);
     this.flash = 0;
+    this.disposed = false;
+    this.glbVisual = null;
     this.time = Math.random() * 10;
     this.stepPhase = 0;
     this.lookYaw = 0;
@@ -843,6 +846,7 @@ export class FighterModel {
     this.baseY = 0.84;
 
     if (options.scale) root.scale.setScalar(options.scale);
+    if (options.visual) attachCharacterVisual(this, options.visual);
   }
 
   buildArm(side) {
@@ -935,9 +939,13 @@ export class FighterModel {
     addMesh(g, boxGeo(), this.mats.metal, 0.031, -0.1, 0, 0.006, 0.36, 0.008);
     this.weapon = g;
     this.blade = blade;
+    return g;
   }
 
-  setFlash(strength = 1) { this.flash = Math.max(this.flash, strength); }
+  setFlash(strength = 1) {
+    this.flash = Math.max(this.flash, strength);
+    this.glbVisual?.setFlash(strength);
+  }
 
   animate(dt, ctx = {}) {
     this.time += dt;
@@ -1104,6 +1112,8 @@ export class FighterModel {
       this.body.rotation.z = damp(this.body.rotation.z, 0, 8, dt);
       this.body.rotation.x = damp(this.body.rotation.x, 0, 8, dt);
     }
+
+    this.glbVisual?.update(dt, ctx);
   }
 
   setWeaponGlow(v) { this.weaponGlow = Math.max(this.weaponGlow || 0, v); }
@@ -1114,6 +1124,9 @@ export class FighterModel {
   }
 
   dispose() {
+    this.disposed = true;
+    this.glbVisual?.dispose();
+    this.glbVisual = null;
     // shared geometry stays cached; materials are per fighter
     for (const m of Object.values(this.mats)) m.dispose?.();
   }
@@ -1139,26 +1152,26 @@ function makeShadowTexture() {
 export const CHARACTER_PRESETS = {
   lin: {
     palette: 'lin', outfit: 'wingchun', hair: 'ponytail', headband: false, weapon: null,
-    name: 'LIN', style: 'WING CHUN', maxHp: 120, speed: 3.55,
+    name: 'LIN', style: 'WING CHUN', maxHp: 120, speed: 3.55, visual: 'lin',
   },
   kenta: {
     palette: 'kenta', outfit: 'gi', hair: 'short', headband: true, weapon: null,
-    name: 'KENTA', style: 'KYOKUSHIN KARATE', maxHp: 132, speed: 3.2,
+    name: 'KENTA', style: 'KYOKUSHIN KARATE', maxHp: 132, speed: 3.2, visual: 'kenta',
   },
   thug: {
-    palette: 'thug', outfit: 'tank', hair: 'short', weapon: null,
+    palette: 'thug', outfit: 'tank', hair: 'short', weapon: null, visual: 'thug',
     name: 'THUG', style: 'STREET', maxHp: 34, speed: 2.75,
   },
   machete: {
-    palette: 'machete', outfit: 'hoodie', hair: 'hood', mask: true, weapon: 'machete',
+    palette: 'machete', outfit: 'hoodie', hair: 'hood', mask: true, weapon: 'machete', visual: 'thug',
     name: 'MACHETE', style: 'BUTCHER', maxHp: 38, speed: 2.85,
   },
   bruiser: {
-    palette: 'bruiser', outfit: 'tank', hair: 'bald', beard: true, weapon: null,
+    palette: 'bruiser', outfit: 'tank', hair: 'bald', beard: true, weapon: null, visual: 'thug',
     name: 'BRUISER', style: 'BRAWLER', maxHp: 58, speed: 2.45, scale: 1.12,
   },
   enforcer: {
-    palette: 'enforcer', outfit: 'hoodie', hair: 'bandana', mask: true, weapon: 'machete',
+    palette: 'enforcer', outfit: 'hoodie', hair: 'bandana', mask: true, weapon: 'machete', visual: 'enforcer',
     name: 'THE BUTCHER', style: 'ENFORCER', maxHp: 90, speed: 2.95, scale: 1.08,
   },
 };

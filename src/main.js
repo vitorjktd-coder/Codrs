@@ -2,12 +2,16 @@ import { Game } from './game.js';
 import { UI } from './ui.js';
 import { AudioEngine } from './audio.js';
 import { Input } from './input.js';
+import { preloadCharacterVisuals, preloadCharacterVisual } from './character_visuals.js';
 
 const ui = new UI();
 const audio = new AudioEngine();
 const input = new Input();
 const game = new Game(document.getElementById('scene'), ui, audio, input);
 window.__game = game;
+
+// Warm the licensed fighter models while the title is already interactive.
+preloadCharacterVisuals();
 
 input.anyGesture = () => audio.ensure();
 
@@ -25,6 +29,8 @@ function startGame() {
   audio.ensure();
   audio.ui();
   game.startRun(game.selected);
+  // The enforcer only appears in the final wave, so fetch it during wave one.
+  setTimeout(() => preloadCharacterVisual('enforcer'), 2500);
 }
 
 startBtn?.addEventListener('click', startGame);
