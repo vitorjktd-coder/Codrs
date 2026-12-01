@@ -118,18 +118,20 @@ export class Game {
     this.endShown = false;
     this.debug = new URLSearchParams(location.search).has('debug');
     this.quality = 1;
+    this.lowFpsTime = 0;
+    this.highFpsTime = 0;
 
     this.initRenderer();
     this.world = new World(this.scene, { mobile: this.mobile });
     this.effects = new Effects(this.scene);
     this.cameraRig = new CameraRig(this.camera, this.world, { mobile: this.mobile });
 
-    this.fillLight = new THREE.PointLight(0xffd9b4, 24, 16, 2);
+    this.fillLight = new THREE.PointLight(0xffd9b4, 20, 16, 2);
     this.scene.add(this.fillLight);
 
     // warm front key that follows the fighter — gives skin and clothing
     // a readable edge against the near-black corridor.
-    this.rimLight = new THREE.PointLight(0xffb27a, 2.6, 7, 2);
+    this.rimLight = new THREE.PointLight(0xffb27a, 2.4, 7, 2);
     this.scene.add(this.rimLight);
 
     this.makeTargetRing();
@@ -374,6 +376,7 @@ export class Game {
       pos: model.root.position,
       vel: new THREE.Vector3(),
       yaw,
+      prevYaw: yaw,
       hp: preset.maxHp * hpScale, maxHp: preset.maxHp * hpScale,
       speed: preset.speed * (team === 'enemy' ? 1 + Math.max(0, this.wave - 1) * 0.035 : 1),
       radius: preset.scale ? 0.4 * preset.scale : (presetKey === 'bruiser' ? 0.44 : 0.37),
@@ -525,11 +528,15 @@ export class Game {
      ============================================================ */
   loop() {
     requestAnimationFrame(this.loop);
-    const raw = Math.min(this.clock.getDelta(), 0.05);
-    this.fpsAccum += raw; this.fpsFrames++; this.fpsTimer += raw;
+    const frameDt = this.clock.getDelta();
+    const raw = Math.min(frameDt, 0.05);
+    const fpsDt = Math.min(frameDt, 0.25);
+    this.fpsAccum += fpsDt; this.fpsFrames++; this.fpsTimer += fpsDt;
     if (this.fpsTimer > 0.5) {
       const fps = this.fpsFrames / this.fpsAccum;
+      this.fps = fps;
       if (this.debug) this.ui.fps(fps.toFixed(0));
+      this.adaptQuality(fps);
       this.fpsTimer = 0; this.fpsAccum = 0; this.fpsFrames = 0;
     }
 
@@ -570,6 +577,31 @@ export class Game {
     this.renderer.render(this.scene, this.camera);
   }
 
+  adaptQuality(fps) {
+    // Keep phone GPUs above the interactive threshold without a visible
+    // resolution pop on healthy devices. Desktop stays at full quality.
+    if (!this.mobile || this.state === 'title' || document.hidden) return;
+    if (fps < 35) {
+      this.lowFpsTime += 0.5;
+      this.highFpsTime = 0;
+    } else if (fps > 56) {
+      this.highFpsTime += 0.5;
+      this.lowFpsTime = 0;
+    } else {
+      this.lowFpsTime = 0;
+      this.highFpsTime = 0;
+    }
+    if (this.lowFpsTime >= 3 && this.quality > 0.75) {
+      this.quality = Math.max(0.75, this.quality - 0.125);
+      this.lowFpsTime = 0;
+      this.resize();
+    } else if (this.highFpsTime >= 6 && this.quality < 1) {
+      this.quality = Math.min(1, this.quality + 0.125);
+      this.highFpsTime = 0;
+      this.resize();
+    }
+  }
+
   updateCamera(raw) {
     if (!this.player) return;
     const p = this.player;
@@ -577,6 +609,7 @@ export class Game {
     if (orbit.dx || orbit.dy) this.cameraRig.orbit(orbit.dx, orbit.dy);
     this.cameraRig.update(raw, {
       playerPos: p.pos,
+      playerVel: p.vel,
       facingYaw: p.yaw,
       targetPos: this.target && !this.target.dead ? this.target.pos : null,
       special: p.state === 'special',
@@ -811,6 +844,12 @@ export class Game {
     else if (p.hitstun > 0) state = 'hit';
     else if (p.state === 'victory') state = 'victory';
     const atk = p.attack;
+    const f = forward(p.yaw);
+    const fwdSpeed = p.vel.x * f.x + p.vel.z * f.z;
+    const sideSpeed = p.vel.x * f.z - p.vel.z * f.x;
+    const yawDelta = angleDelta(p.prevYaw ?? p.yaw, p.yaw);
+    p.prevYaw = p.yaw;
+    const turn = clamp(yawDelta / Math.max(dt, 0.016) * 0.09, -0.7, 0.7);
     this.player.model.animate(dt, {
       state: atk ? 'attack' : state,
       speed,
@@ -819,6 +858,9 @@ export class Game {
       hit: p.hitstun > 0 ? clamp(p.hitstun / 0.35, 0, 1) : 0,
       lookAt: this.target && !this.target.dead ? { x: this.target.pos.x, y: this.target.pos.y + 1.45, z: this.target.pos.z } : null,
       rate: 12,
+      turn,
+      lean: clamp(-sideSpeed * 0.045, -0.16, 0.16),
+      leanX: clamp(fwdSpeed * 0.028, -0.1, 0.14),
     });
     p.model.root.rotation.y = p.yaw;
     p.model.root.position.copy(p.pos);
@@ -1423,6 +1465,12 @@ export class Game {
     if (e.state === 'block') state = 'block';
     else if (e.hitstun > 0) state = 'hit';
     else if (e.state === 'attack') state = 'attack';
+    const f = forward(e.yaw);
+    const fwdSpeed = e.vel.x * f.x + e.vel.z * f.z;
+    const sideSpeed = e.vel.x * f.z - e.vel.z * f.x;
+    const yawDelta = angleDelta(e.prevYaw ?? e.yaw, e.yaw);
+    e.prevYaw = e.yaw;
+    const turn = clamp(yawDelta / Math.max(dt, 0.016) * 0.08, -0.6, 0.6);
     e.model.animate(dt, {
       state,
       speed: e.state === 'attack' ? 0 : Math.min(1, Math.hypot(e.vel.x, e.vel.z) / Math.max(1, e.speed)),
@@ -1431,6 +1479,9 @@ export class Game {
       hit: e.hitstun > 0 ? clamp(e.hitstun / 0.4, 0, 1) : 0,
       lookAt: this.player && !this.player.dead ? { x: this.player.pos.x, y: this.player.pos.y + 1.4, z: this.player.pos.z } : null,
       rate: e.state === 'attack' ? 18 : 9,
+      turn,
+      lean: clamp(-sideSpeed * 0.04, -0.14, 0.14),
+      leanX: clamp(fwdSpeed * 0.025, -0.08, 0.12),
     });
     e.model.root.rotation.y = e.yaw;
     e.model.root.position.copy(e.pos);

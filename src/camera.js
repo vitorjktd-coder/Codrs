@@ -45,7 +45,7 @@ export class CameraRig {
     const aspect = window.innerWidth / Math.max(1, window.innerHeight);
     // Portrait screens lose a lot of horizontal view, so widen the lens
     // and let the body further back to keep the player readable.
-    this.baseFov = (this.mobile ? 72 : 58) + (aspect < 0.85 ? 10 : 0);
+    this.baseFov = (this.mobile ? 70 : 58) + (aspect < 0.85 ? 6 : 0);
     this.camera.fov = this.baseFov;
     this.camera.updateProjectionMatrix();
   }
@@ -95,7 +95,7 @@ export class CameraRig {
   update(dt, ctx) {
     this.time += dt;
     if (this.mode === 'title') { this.updateTitle(dt); return; }
-    const { playerPos, facingYaw, targetPos, special, celebration } = ctx;
+    const { playerPos, playerVel, facingYaw, targetPos, special, celebration } = ctx;
     this.special = !!special;
     this.celebration = !!celebration;
 
@@ -119,11 +119,16 @@ export class CameraRig {
     const dirZ = Math.cos(this.yaw);
 
     const portrait = window.innerHeight > window.innerWidth * 1.15;
-    const dist = special ? 3.1 : (celebration ? 3.7 : (this.mobile ? (portrait ? 5.15 : 4.7) : 4.35)) - this.pitch * 0.35;
-    const height = special ? 1.55 : (this.mobile ? 2.15 : 1.9) + this.pitch * 2.1;
-    const focusX = playerPos.x;
-    const focusZ = playerPos.z;
-    const focusY = playerPos.y + (this.mobile ? 1.08 : 1.0);
+    const dist = special ? 3.1 : (celebration ? 3.7 : (this.mobile ? (portrait ? 4.0 : 4.2) : 3.95)) - this.pitch * 0.35;
+    const height = special ? 1.55 : (this.mobile ? (portrait ? 1.85 : 2.0) : 1.82) + this.pitch * 2.1;
+    let focusX = playerPos.x;
+    let focusZ = playerPos.z;
+    const focusY = playerPos.y + (this.mobile ? 1.05 : 1.0);
+    // small look-ahead keeps the camera from lagging behind fast footwork
+    if (playerVel) {
+      focusX += playerVel.x * 0.07;
+      focusZ += playerVel.z * 0.07;
+    }
 
     let cx = focusX - dirX * dist;
     let cz = focusZ - dirZ * dist;
