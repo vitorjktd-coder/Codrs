@@ -28,7 +28,7 @@ const PLAYER_MOVES = {
     light: [
       { name: 'CHAIN PUNCH', pose: 'chainR', dur: 0.30, active: 0.10, dmg: 9, range: 2.05, arc: 1.05, knock: 1.1, fx: 0.55, lunge: 2.0 },
       { name: 'CHAIN PUNCH', pose: 'chainL', dur: 0.28, active: 0.09, dmg: 9, range: 2.05, arc: 1.05, knock: 1.1, fx: 0.55, lunge: 2.0 },
-      { name: 'DOUBLE PALM', pose: 'palm', dur: 0.44, active: 0.17, dmg: 15, range: 2.15, arc: 1.2, knock: 2.6, fx: 1.15, lunge: 2.8 },
+      { name: 'DOUBLE PALM', pose: 'palm', dur: 0.44, active: 0.17, dmg: 15, range: 2.15, arc: 1.2, knock: 2.6, fx: 1.15, lunge: 2.8, finisher: true },
     ],
     heavy: { name: 'LOW SWEEP', pose: 'lowKick', dur: 0.64, active: 0.24, dmg: 20, range: 2.35, arc: 1.3, knock: 3.2, fx: 1.5, lunge: 2.4, heavy: true },
     label: 'WING CHUN',
@@ -37,7 +37,7 @@ const PLAYER_MOVES = {
     light: [
       { name: 'LEAD JAB', pose: 'kizami', dur: 0.33, active: 0.11, dmg: 11, range: 2.1, arc: 1.0, knock: 1.4, fx: 0.7, lunge: 2.2 },
       { name: 'CROSS', pose: 'gyaku', dur: 0.37, active: 0.14, dmg: 13, range: 2.15, arc: 1.0, knock: 1.8, fx: 0.85, lunge: 2.4 },
-      { name: 'HOOK', pose: 'shuto', dur: 0.42, active: 0.16, dmg: 15, range: 2.15, arc: 1.15, knock: 2.2, fx: 1.0, lunge: 2.3 },
+      { name: 'HOOK', pose: 'shuto', dur: 0.42, active: 0.16, dmg: 15, range: 2.15, arc: 1.15, knock: 2.2, fx: 1.0, lunge: 2.3, finisher: true },
     ],
     heavy: { name: 'HEAD KICK', pose: 'mawashi', dur: 0.74, active: 0.27, dmg: 26, range: 2.5, arc: 1.4, knock: 3.8, fx: 1.8, lunge: 2.2, heavy: true },
     label: 'MMA',
@@ -100,6 +100,7 @@ export class Game {
     this.slowmoOn = false;
     this.combo = 0;
     this.comboTimer = 0;
+    this.chainTimer = 0;
     this.bestCombo = 0;
     this.score = 0;
     this.wave = 0;
@@ -266,6 +267,7 @@ export class Game {
     this.score = 0;
     this.combo = 0;
     this.comboTimer = 0;
+    this.chainTimer = 0;
     this.bestCombo = 0;
     this.furyAnnounced = false;
     this.endShown = false;
@@ -299,8 +301,8 @@ export class Game {
     this.ui.startHUD(this.input.isTouch || this.mobile);
     this.ui.updateHUD({ hp: this.player.hp, maxHp: this.player.maxHp, focus: 0, wave: 1, enemiesLeft: 3, score: 0, rank: '—' });
     this.ui.showHint(this.input.isTouch
-      ? 'TAP <b>拳</b> TO STRIKE · <b>踢</b> HEAVY · HOLD <b>格</b> TO GUARD · <b>闪</b> DODGE'
-      : '<kbd>J</kbd> STRIKE · <kbd>K</kbd> HEAVY · <kbd>SPACE</kbd> HOLD TO GUARD · <kbd>SHIFT</kbd> DODGE · <kbd>F</kbd> FURY', 11000);
+      ? 'TAP <b>拳</b> TO STRIKE · HOLD TO CHAIN · <b>踢</b> HEAVY · HOLD <b>格</b> TO GUARD · <b>闪</b> DODGE'
+      : '<kbd>J</kbd> STRIKE · HOLD TO CHAIN · <kbd>K</kbd> HEAVY · <kbd>SPACE</kbd> HOLD TO GUARD · <kbd>SHIFT</kbd> DODGE · <kbd>F</kbd> FURY', 11000);
     this.audio.setPlaying(true);
     this.audio.setTension(0.3);
     this.beginWave(1);
@@ -317,8 +319,10 @@ export class Game {
     this.enemies = [];
     this.player = null;
     this.target = null;
+    this.chainTimer = 0;
     if (this.targetRing) this.targetRing.visible = false;
     this.ui.target(null);
+    this.ui.chain(0, 0, '');
     this.ui.setSlow(false);
     this.effects.reset?.();
   }
@@ -654,6 +658,10 @@ export class Game {
       }
     }
     if (this.slowmoOn && this.slowmo <= 0) { this.slowmoOn = false; this.ui.setSlow(false); }
+    if (this.chainTimer > 0) {
+      this.chainTimer -= dt;
+      if (this.chainTimer <= 0) this.ui.chain(0, 0, '');
+    }
     this.audio.setTension(clamp(1 - p.hp / p.maxHp, 0.15, 0.95));
 
     if (this.state === 'playing') {
@@ -739,8 +747,12 @@ export class Game {
     p.moving = moving;
 
     if (p.state === 'attack') {
-      if ((wantsLight || wantsHeavy) && p.attack && p.attack.t > p.attack.def.dur * 0.32) {
-        p.attack.buffered = wantsHeavy ? 'heavy' : 'light';
+      // Light presses chain from the moment a swing starts, so mashing (or
+      // simply holding strike) always continues the combo. Heavy only queues
+      // once the current swing is committed, so it reads as a finisher.
+      if (p.attack && !p.attack.buffered) {
+        if (wantsHeavy && p.attack.t > p.attack.def.dur * 0.5) p.attack.buffered = 'heavy';
+        else if (wantsLight || input.isHeld('light')) p.attack.buffered = 'light';
       }
       if (wantsDodge && p.attack && p.attack.t > p.attack.def.dur * 0.65) {
         p.attack = null;
@@ -922,6 +934,16 @@ export class Game {
     p.blocking = false;
     p.attack = { def, t: 0, resolved: false, buffered: null, trailT: 0 };
     p.hitstun = 0;
+    // Show the three-step light chain so players can read where they are and
+    // when the finisher is coming.
+    if (kind === 'light') {
+      const total = moves.light.length;
+      this.chainTimer = def.dur + 0.9;
+      this.ui.chain(p.comboIndex + 1, total, def.finisher ? 'FINISHER' : def.name);
+    } else {
+      this.chainTimer = 0;
+      this.ui.chain(0, 0, '');
+    }
     // snap toward nearest threat
     const t = this.findTarget(4.8);
     if (t) {
@@ -982,7 +1004,7 @@ export class Game {
       const buffered = a.buffered;
       p.attack = null;
       p.state = 'idle';
-      p.comboTimer = 0.72;
+      p.comboTimer = 0.9;
       if (buffered) {
         this.startPlayerAttack(buffered);
       }
@@ -1032,29 +1054,31 @@ export class Game {
     }
 
     const heavy = !!def.heavy;
-    const dmg = def.dmg * (this.selected === 'karate' ? 1.08 : 1);
+    const finisher = !!def.finisher;
+    const dmg = def.dmg * (this.selected === 'karate' ? 1.08 : 1) * (finisher ? 1.3 : 1);
     e.hp -= dmg;
-    e.hitstun = heavy ? 0.6 : 0.28;
+    e.hitstun = heavy ? 0.6 : finisher ? 0.4 : 0.28;
     e.state = 'idle';
     e.attack = null;
     e.blocking = false;
     e.cooldown = Math.max(e.cooldown, 0.45);
-    e.vel.x += nx * def.knock;
-    e.vel.z += nz * def.knock;
+    e.vel.x += nx * def.knock * (finisher ? 1.4 : 1);
+    e.vel.z += nz * def.knock * (finisher ? 1.4 : 1);
     e.model.setFlash(1);
 
-    this.effects.impact(chest, def.fx, { blood: true, color: heavy ? 0xffb070 : 0xffd7a8 });
-    if (heavy || def.pose === 'palm' || def.pose === 'shuto') {
-      this.effects.slash(chest, { scale: 1.7 + def.fx * 0.4, color: 0xffd0a0 });
+    this.effects.impact(chest, def.fx * (finisher ? 1.35 : 1), { blood: true, color: heavy ? 0xffb070 : 0xffd7a8 });
+    if (heavy || finisher || def.pose === 'palm' || def.pose === 'shuto') {
+      this.effects.slash(chest, { scale: (finisher ? 2.1 : 1.7) + def.fx * 0.4, color: 0xffd0a0 });
     }
     this.audio.flesh();
     this.audio.punch(def.fx);
-    this.hitstop = Math.max(this.hitstop, heavy ? 0.085 : 0.045);
-    this.cameraRig.addShake(heavy ? 0.42 : 0.16);
-    this.cameraRig.addFov(heavy ? 4.5 : 1.6);
-    this.ui.flash(heavy ? 1.3 : 0.7);
+    this.hitstop = Math.max(this.hitstop, heavy ? 0.085 : finisher ? 0.07 : 0.045);
+    this.cameraRig.addShake(heavy ? 0.42 : finisher ? 0.3 : 0.16);
+    this.cameraRig.addFov(heavy ? 4.5 : finisher ? 3.2 : 1.6);
+    this.ui.flash(heavy ? 1.3 : finisher ? 1.1 : 0.7);
     if (heavy) { this.ui.speedlines(false); this.ui.slash(); }
-    this.cameraRig.addRoll(heavy ? 0.01 : 0.004);
+    if (finisher) { this.score += 80; this.ui.speedlines(false); }
+    this.cameraRig.addRoll(heavy ? 0.01 : finisher ? 0.008 : 0.004);
 
     this.registerHit(dmg, heavy);
     if (e.hp <= 0) this.killEnemy(e, nx, nz);

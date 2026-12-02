@@ -367,6 +367,25 @@ kbd {
 .combo-line { height: 2px; width: 100%; background: rgba(255,255,255,.12); margin-top: 6px; }
 .combo-line i { display: block; height: 100%; width: 100%; background: var(--red); transition: width .1s linear; }
 
+.chain-wrap {
+  position: absolute; left: 50%; bottom: calc(12.5vh + var(--safe-b));
+  transform: translate(-50%, 8px); text-align: center; opacity: 0;
+  transition: opacity .18s, transform .18s; pointer-events: none;
+}
+.chain-wrap.show { opacity: 1; transform: translate(-50%, 0); }
+.chain-track { display: flex; gap: 6px; justify-content: center; }
+.chain-track i {
+  width: 30px; height: 3px; background: rgba(255,255,255,.16);
+  transition: background .12s, box-shadow .12s;
+}
+.chain-track i.on { background: var(--red-hot); box-shadow: 0 0 12px rgba(255,60,36,.8); }
+.chain-label {
+  font-family: var(--display); font-size: 8px; letter-spacing: .3em;
+  color: rgba(233,226,212,.62); margin-top: 7px; text-indent: .3em;
+}
+.chain-wrap.finisher .chain-track i.on { background: var(--amber); box-shadow: 0 0 14px rgba(255,196,92,.9); }
+.chain-wrap.finisher .chain-label { color: var(--amber); }
+
 .wave-banner {
   position: absolute; left: 0; right: 0; top: 36%; text-align: center;
   opacity: 0; transform: scale(1.08); pointer-events: none;
@@ -633,6 +652,8 @@ kbd {
   .style-rank { font-size: 7px; }
   .combo-wrap { top: 22%; right: calc(4vw + var(--safe-r)); }
   .combo-num { font-size: clamp(40px, 13vw, 64px); }
+  .chain-wrap { top: auto; bottom: calc(255px + var(--safe-b)); }
+  .chain-track i { width: 24px; }
   .wave-banner { top: 30%; }
   .wb-big { font-size: clamp(32px, 10vw, 54px); }
   .logo { font-size: clamp(46px, 14.5vw, 90px); }

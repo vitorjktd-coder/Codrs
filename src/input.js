@@ -6,6 +6,9 @@ export class Input {
   constructor() {
     this.keys = new Set();
     this.pressed = { light: 0, heavy: 0, dodge: 0, focus: 0 };
+    // Held action state lets the combat layer auto-chain a light combo while
+    // the player keeps the strike button down.
+    this.holds = { light: false, heavy: false, dodge: false, focus: false };
     this.blockKey = false;
     this.blockTouch = false;
     this.stickX = 0;
@@ -29,8 +32,8 @@ export class Input {
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
       this.keys.add(k);
       this.anyGesture?.();
-      if (k === 'j' || k === 'z') this.queue('light');
-      else if (k === 'k' || k === 'x') this.queue('heavy');
+      if (k === 'j' || k === 'z') { this.queue('light'); this.holds.light = true; }
+      else if (k === 'k' || k === 'x') { this.queue('heavy'); this.holds.heavy = true; }
       else if (k === 'shift' || k === 'l') this.queue('dodge');
       else if (k === 'f' || k === 'c') this.queue('focus');
       else if (k === 'escape' || k === 'p') this.onPause?.();
@@ -40,11 +43,14 @@ export class Input {
     window.addEventListener('keyup', (e) => {
       const k = e.key.toLowerCase();
       this.keys.delete(k);
+      if (k === 'j' || k === 'z') this.holds.light = false;
+      else if (k === 'k' || k === 'x') this.holds.heavy = false;
       if (k === ' ') this.blockKey = false;
     });
     window.addEventListener('blur', () => {
       this.keys.clear(); this.blockKey = false; this.blockTouch = false;
       this.stickX = this.stickY = 0;
+      for (const action of Object.keys(this.holds)) this.holds[action] = false;
     });
 
     // pointer orbit on the canvas
@@ -123,12 +129,14 @@ export class Input {
         btn.classList.add('press');
         if (action === 'block') this.blockTouch = true;
         else this.queue(action);
+        if (action in this.holds) this.holds[action] = true;
         this.capturePointer(btn, e.pointerId);
       });
       const up = (e) => {
         e.preventDefault();
         btn.classList.remove('press');
         if (action === 'block') this.blockTouch = false;
+        if (action in this.holds) this.holds[action] = false;
       };
       btn.addEventListener('pointerup', up);
       btn.addEventListener('pointercancel', up);
@@ -158,6 +166,7 @@ export class Input {
     this.orbitDY = 0;
     this.dragging = false;
     for (const action of Object.keys(this.pressed)) this.pressed[action] = 0;
+    for (const action of Object.keys(this.holds)) this.holds[action] = false;
     const knob = document.getElementById('stickKnob');
     if (knob) knob.style.transform = '';
     document.querySelectorAll('.act.press').forEach((btn) => btn.classList.remove('press'));
@@ -170,6 +179,10 @@ export class Input {
   consume(action) {
     if (this.pressed[action] > 0) { this.pressed[action]--; return true; }
     return false;
+  }
+
+  isHeld(action) {
+    return !!this.holds[action];
   }
 
   get blocking() { return this.blockKey || this.blockTouch; }

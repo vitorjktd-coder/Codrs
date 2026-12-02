@@ -19,6 +19,7 @@ const _q = new THREE.Quaternion();
 const _box = new THREE.Box3();
 const _size = new THREE.Vector3();
 const _center = new THREE.Vector3();
+const _vA = new THREE.Vector3();
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const damp = (v, target, lambda, dt) => v + (target - v) * (1 - Math.exp(-lambda * dt));
@@ -187,6 +188,10 @@ class CharacterVisual {
     });
 
     this.collectBones();
+    // Support points used to keep locomotion feet planted: ankles for heel
+    // strike, toe bases for toe-off. Generic rigs may not expose toes.
+    this.supportBones = [this.bones.leftFoot, this.bones.rightFoot, this.bones.leftToe, this.bones.rightToe]
+      .filter(Boolean);
 
     // Bones are still in their bind pose here, before any action plays. These
     // rest rotations are the target side of the clip-bank retarget.
@@ -218,7 +223,31 @@ class CharacterVisual {
     // A guard pose is usually a little shorter than the bind pose; lift the
     // model so the lowest visible vertex still rests on the floor.
     this.snapToFloor();
+    // Remember where the idle pose sits, then measure how high its support
+    // points are. Locomotion clips are retargeted from another skeleton and
+    // have their hip translation stripped, so their legs lift both feet off
+    // the floor. Tracking this reference lets us re-plant the support foot.
+    this.baseY = this.model.position.y;
+    this.restFootY = this.measureFootY();
     if (config.weapon === 'machete' || this.fighter.opts?.weapon === 'machete') this.attachWeapon();
+  }
+
+  // Lowest support-point position in the fighter's local space. Ankles cover
+  // heel strike; toe bases cover toe-off, when the heel lifts and the ball of
+  // the foot carries the weight. The GLB is mounted on the procedural root, so
+  // local space ignores world placement and only the model's own vertical
+  // offset (baseY + grounding correction) remains.
+  measureFootY() {
+    if (!this.supportBones?.length) return null;
+    const root = this.fighter.root;
+    root.updateMatrixWorld(true);
+    let lowest = Infinity;
+    for (const bone of this.supportBones) {
+      _vA.copy(bone.getWorldPosition(_vA));
+      root.worldToLocal(_vA);
+      lowest = Math.min(lowest, _vA.y);
+    }
+    return lowest;
   }
 
   cloneMaterial(source) {
@@ -256,6 +285,8 @@ class CharacterVisual {
       else if (n.includes('RightLeg')) this.bones.rightLeg = node;
       else if (n.includes('LeftFoot')) this.bones.leftFoot = node;
       else if (n.includes('RightFoot')) this.bones.rightFoot = node;
+      else if (n.includes('LeftToeBase')) this.bones.leftToe = node;
+      else if (n.includes('RightToeBase')) this.bones.rightToe = node;
       else if (n.includes('LeftForeArm')) this.bones.leftForeArm = node;
       else if (n.includes('RightForeArm')) this.bones.rightForeArm = node;
       else if (n.includes('LeftHand_')) this.bones.leftHand = node;
@@ -546,6 +577,19 @@ class CharacterVisual {
     if (this.walkAction) this.walkAction.timeScale = 0.85 + speed * 0.5;
     if (this.runAction) this.runAction.timeScale = 0.9 + Math.max(0, speed - 0.6) * 1.2;
 
+    // Drive walk and run from the same cycle phase while they cross-fade. The
+    // two clips have different lengths, so without this the stride pops as
+    // their contact frames drift apart.
+    if (this.walkAction && this.runAction) {
+      const ww = this.walkAction.getEffectiveWeight();
+      const rw = this.runAction.getEffectiveWeight();
+      if (ww > 0.02 && rw > 0.02) {
+        const walkDur = this.walkAction.getClip().duration || 1;
+        const runDur = this.runAction.getClip().duration || 1;
+        this.runAction.time = ((this.walkAction.time % walkDur) / walkDur) * runDur;
+      }
+    }
+
     for (const action of [this.punchAction, this.punch2Action, this.hookAction, this.kickAction, this.hitAction]) {
       if (!action || action === active) continue;
       action.setEffectiveWeight(0);
@@ -670,6 +714,20 @@ class CharacterVisual {
     this.group.rotation.x = damp(this.group.rotation.x, (ctx.leanX || 0) * 0.4, 10, dt);
     const bob = moving ? Math.abs(Math.sin(this.stepPhase * 2)) * 0.018 * speed : 0;
     this.group.position.y = damp(this.group.position.y, bob, 14, dt);
+
+    // Re-plant the support foot. Retargeted locomotion drops the source hip
+    // translation, which leaves both feet hovering during the stride; shifting
+    // the model vertically makes the lowest ankle or toe hold the floor and
+    // gives the walk its natural rise and fall.
+    if (moving && this.restFootY !== null) {
+      const footY = this.measureFootY();
+      if (footY !== null) {
+        const targetY = this.model.position.y + (this.restFootY - footY);
+        this.model.position.y = damp(this.model.position.y, targetY, 32, dt);
+      }
+    } else {
+      this.model.position.y = damp(this.model.position.y, this.baseY, 12, dt);
+    }
 
     this.flash = Math.max(0, this.flash - dt * 5.2);
     const flash = this.flash;

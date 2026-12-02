@@ -14,6 +14,7 @@ export class UI {
       focusFill: $('focusFill'), focusBar: document.querySelector('.bar.focus'),
       waveNow: $('waveNow'), enemyLeft: $('enemyLeft'), score: $('score'), styleRank: $('styleRank'),
       comboWrap: $('comboWrap'), comboNum: $('comboNum'), comboFill: $('comboFill'),
+      chainWrap: $('chainWrap'), chainLabel: $('chainLabel'), chainPips: [...document.querySelectorAll('#chainWrap .chain-track i')],
       waveBanner: $('waveBanner'), wbSmall: $('wbSmall'), wbBig: $('wbBig'), wbSub: $('wbSub'),
       hint: $('hint'), targetTag: $('targetTag'), pauseBtn: $('pauseBtn'), muteBtn: $('muteBtn'),
       flash: $('flash'), speedlines: $('speedlines'), slashfx: $('slashfx'), dmgvig: $('dmgvig'),
@@ -69,6 +70,7 @@ export class UI {
     this.el.gameover.classList.add('hidden');
     this.el.victory.classList.add('hidden');
     this.el.comboWrap.classList.remove('show');
+    this.hideChain();
     this.el.targetTag.classList.remove('show');
     this.el.hint.style.opacity = '1';
   }
@@ -106,6 +108,28 @@ export class UI {
     n.style.animation = 'none';
     void n.offsetWidth;
     n.style.animation = 'comboPop .22s ease-out';
+  }
+
+  // Light-attack chain meter. step 0 hides it; otherwise the first `step`
+  // pips light up and `label` names the move (or FINISHER on the last one).
+  chain(step, total, label) {
+    const wrap = this.el.chainWrap;
+    if (!wrap) return;
+    if (!step) {
+      wrap.classList.remove('show', 'finisher');
+      return;
+    }
+    wrap.classList.add('show');
+    wrap.classList.toggle('finisher', label === 'FINISHER');
+    this.el.chainPips.forEach((pip, i) => {
+      pip.classList.toggle('on', i < step);
+      pip.style.display = i < total ? '' : 'none';
+    });
+    this.el.chainLabel.textContent = label || 'CHAIN';
+  }
+
+  hideChain() {
+    this.el.chainWrap?.classList.remove('show', 'finisher');
   }
 
   banner(small, big, sub) {

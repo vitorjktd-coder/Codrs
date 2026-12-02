@@ -47,7 +47,8 @@ npm run preview  # serve the built game
 | Mute | `M` | mute button |
 
 Perfect guards and last-moment dodges open counter windows. Fury is earned
-by landing hits and parries.
+by landing hits and parries. Strike repeatedly, or simply hold the strike
+button, to chain the three-hit light combo; the third hit is a finisher.
 
 ### Assets
 
